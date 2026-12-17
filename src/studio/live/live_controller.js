@@ -190,7 +190,7 @@ class LiveController {
         const [l, rr] = r.channels;
         const mono = new Float32Array(l.length);
         for (let i = 0; i < l.length; i++) mono[i] = rr ? 0.5 * (l[i] + rr[i]) : l[i];
-        const asked = String((this.heardFrom && this.heardFrom.tag) || '').split(' · ')[0].replace(/\s*\d+%$/, '');
+        const asked = String((this.heardFrom && this.heardFrom.tag) || '').split(' · ')[0].replace(/\s*(\d+%|#\d+)$/, '');
         this.hub.local.call('soundsLike', { samples: mono, sampleRate: r.sampleRate, asked }).then((heard) => {
             this._hearing = false;
             if (this.session === s && heard) this.host.deck.setHeard(heard);

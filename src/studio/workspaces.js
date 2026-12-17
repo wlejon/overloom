@@ -57,6 +57,13 @@ const WORKSPACES = [
         needs: [{ modality: 'music', label: 'YuE2 (the music model and its VAE)' }],
     },
     {
+        id: 'song-radio',
+        title: 'Song Radio',
+        icon: '♫',
+        description: 'Whole songs one after another in a station\'s style, with a voice or your own words: skip, or ask for more like the one playing.',
+        needs: [{ modality: 'music', label: 'YuE2 (the music model and its VAE)' }],
+    },
+    {
         id: 'music-pad',
         title: 'Music Pad',
         icon: '◩',

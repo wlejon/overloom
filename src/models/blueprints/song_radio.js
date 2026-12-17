@@ -1,0 +1,212 @@
+// Overloom Blueprints — music.yue2_songs: a radio of whole songs (YuE2's song
+// stream, docs/music-api.js YuE2Stream), one after another in the station's
+// style, crossfaded. The next song is built while one plays, so Skip is
+// instant once it is ready; More like this puts a new take of the playing
+// song's request next. A change of style, voice or words is taken by the songs
+// queued from then: the ones waiting are dropped and made again. Energy is
+// heard on the playing song within a second; the other knobs from the next.
+
+'use strict';
+
+const { VOCALISE_STYLES, songSheet } = require('./vocalise.js');
+const { KNOBS, loadYue } = require('./live_music.js');
+
+const STYLE_DEFAULT = 'lo-fi hip hop, mellow electric piano, soft drums, warm tape saturation';
+const RATE = 48000;
+
+function knobsOf(params) {
+    const out = {};
+    for (const k of KNOBS) out[k.key] = Number(params[k.key]) || 0;
+    return out;
+}
+
+function styleOf(params, inputs) {
+    const wired = inputs && inputs.style && inputs.style.payload;
+    const text = wired ? String(wired.text || '') : '';
+    return (text || String(params.style || '')).trim() || STYLE_DEFAULT;
+}
+
+function findVae(store) {
+    if (store.installed.size === 0) store.scanInstalled();
+    for (const m of store.installed.values()) if (m.family === 'yue2-vae') return m.path;
+    return store.find('yue2-vae');
+}
+
+// What the stream holds now, for the Stage: each song as a stretch of the
+// program (seconds), the one on air, and the ones waiting.
+function stateOf(st, voiceName) {
+    const s = st.stats;
+    const songs = (s.songs || []).map((g) => ({
+        index: g.index, tag: g.tag, onAir: g.onAir, built: g.built, ready: g.ready,
+        start: g.start >= 0 ? g.start / RATE : null, end: g.end >= 0 ? g.end / RATE : null,
+        seconds: (g.estimateFrames || g.semanticFrames || 0) / 25,
+    }));
+    const onAir = songs.find((g) => g.onAir);
+    return {
+        kind: 'songs',
+        playhead: s.playhead,
+        tag: onAir ? onAir.tag : '',
+        voice: voiceName,
+        songs,
+        segments: songs.filter((g) => g.start != null).map((g) => ({ tag: g.tag, start: g.start, end: g.end, how: g.built ? '' : 'being made' })),
+        ahead: s.ahead || 0,
+        readyAhead: s.readyAhead || 0,
+        worstGapSeconds: s.worstGapSeconds || 0,
+    };
+}
+
+const YUE2_SONGS_BLUEPRINT = {
+    id: 'music.yue2_songs',
+    version: '1.0.0',
+    title: 'Song Radio (YuE2)',
+    category: 'Music',
+    kind: 'session',
+    modality: 'audio',
+    modelFilter: 'music',
+    estimatedVramBytes: 9 * 1024 * 1024 * 1024,
+    description: 'Whole songs one after another in a station\'s style: skip, or ask for more like the one playing.',
+    inputs: [{ name: 'style', label: 'Style', modality: 'text', optional: true }],
+    outputs: [{ name: 'music', label: 'Music', modality: 'audio', stream: true }],
+    streams: [{ port: 'music', kind: 'audio', sampleRate: RATE, channels: 2 }],
+    params: [
+        { key: 'model', label: 'Music Model', type: 'model', modalityFilter: 'music', default: 'YuE2-3B' },
+        { key: 'style', label: 'Station', type: 'textarea', default: STYLE_DEFAULT,
+            hint: 'Genre, instruments and mood. Songs queued after a change take it; the one playing finishes.' },
+        { key: 'voice', label: 'Voice', type: 'select', options: ['none', 'auto', ...VOCALISE_STYLES], default: 'none',
+            optionLabels: { none: 'None (instrumental)', auto: 'Auto (suits the style)', ethereal: 'Ethereal (ooh, ah)',
+                humming: 'Humming (mm, hmm)', rhythmic: 'Rhythmic scat (da, ba, la)', choir: 'Choir', hybrid: 'Hybrid (a hook on the chorus)' },
+            hint: 'A wordless voice sung as an instrument. Words of your own (below) take its place.' },
+        { key: 'lyrics', label: 'Words', type: 'textarea', default: '',
+            hint: 'Lyrics to sing, in sections: [Verse], [Chorus], [Bridge]. Empty: the voice above, or none.' },
+        ...KNOBS.map((k) => ({ key: k.key, label: k.label, type: 'range', min: k.min, max: k.max, step: 0.05, default: 0, hint: k.hint })),
+        { key: 'seed', label: 'Seed', type: 'number', min: 1, max: 1000000, step: 1, default: 1, hint: 'The first song\'s; each next song takes the next.' },
+    ],
+
+    async start(ctx) {
+        const modelName = String(ctx.params.model || 'YuE2-3B');
+        const vaeDir = findVae(ctx.store);
+        if (!vaeDir) throw new Error('YuE2 decodes through its VAE (yue2-vae), which is not on this machine. Add it in Servers & Models.');
+        ctx.emitProgress(0, 2, `Loading ${modelName}...`);
+        const { yue, key: yueKey } = loadYue(ctx, modelName);
+        const vaeKey = `yue2vae:${vaeDir}@${ctx.deviceIndex}`;
+        ctx.emitProgress(1, 2, 'Loading its VAE...');
+        let vae = ctx.weightCache ? ctx.weightCache.get(vaeKey) : null;
+        if (!vae) {
+            vae = bro.music.loadVae(vaeDir, { decoderOnly: true });
+            if (ctx.weightCache) ctx.weightCache.put(vaeKey, { modelId: 'yue2-vae', deviceIndex: ctx.deviceIndex, bytes: 1024 ** 3, value: vae, dispose: () => {} });
+        }
+        const pin = (on) => { if (ctx.weightCache && ctx.weightCache.pin) for (const k of [yueKey, vaeKey]) ctx.weightCache.pin(k, on); };
+        pin(true);
+
+        let params = ctx.params;
+        let inputs = ctx.inputs;
+        let seed = Math.max(1, Math.floor(Number(params.seed) || 1));
+        let count = 0;
+        let voiceName = '';
+        const requests = new Map(); // song index (queue order) -> its request, for More like this
+        let queued = 0;             // songs enqueued: the next one's index
+        // A song as the station stands now: its style, its sheet, its seed.
+        const songNow = (seedOf) => {
+            const style = styleOf(params, inputs);
+            const sheet = songSheet(String(params.voice || 'none'), style, seedOf, String(params.lyrics || ''));
+            voiceName = sheet.name;
+            count += 1;
+            const first = style.split(',')[0].trim();
+            const tag = `${first.length > 28 ? `${first.slice(0, 27)}…` : first}${sheet.name ? ` · ${sheet.name}` : ''} #${count}`;
+            return { style, lyrics: sheet.sheet, cot: 'full', seed: seedOf, tag };
+        };
+        let st = null;
+        const enqueue = (song, next) => {
+            requests.set(queued++, song);
+            if (next) st.enqueueNext(song); else st.enqueue(song);
+        };
+        let lastState = 0;
+        const pushState = (force) => {
+            const now = Date.now();
+            if (!st || (!force && now - lastState < 250)) return;
+            lastState = now;
+            ctx.emitState(stateOf(st, voiceName));
+        };
+
+        const firstSong = songNow(seed);
+        requests.set(queued++, firstSong);
+        st = yue.stream({
+            vae,
+            songs: [firstSong],
+            radio: false,          // each want is answered here, from the station as it stands
+            aheadSongs: 1,
+            keepPlayed: 2,
+            knobs: knobsOf(params),
+            emitLeadSeconds: 1.5,
+            onAudio: (a) => {
+                const n = a.frames;
+                const channels = [];
+                for (let c = 0; c < a.channels; c++) channels.push(a.samples.slice(c * n, (c + 1) * n));
+                ctx.emitStream('music', { channels, sampleRate: a.sampleRate, sample0: a.sample0 });
+                pushState(false);
+            },
+            onEvent: (e) => {
+                if (e.kind === 'want') {
+                    for (let i = 0; i < Math.max(1, e.value || 1); i++) enqueue(songNow(++seed), false);
+                }
+                if (e.kind === 'songStart' || e.kind === 'songEnd' || e.kind === 'built' || e.kind === 'dropped' || e.kind === 'error' || e.kind === 'saved') {
+                    ctx.emitEvent({ kind: e.kind, song: e.song, tag: e.tag, sample: e.sample, seconds: e.seconds, value: e.value, text: e.text || '' });
+                    pushState(true);
+                }
+            },
+            onDone: (d) => {
+                pin(false);
+                ctx.end(d && d.error ? new Error(d.error) : null);
+            },
+        });
+        ctx.emitProgress(2, 2, 'Playing');
+        pushState(true);
+
+        let knobs = knobsOf(params);
+        const stationOf = (p, i) => `${styleOf(p, i)}\n${p.voice || 'none'}\n${p.lyrics || ''}`;
+        let station = stationOf(params, inputs);
+
+        return {
+            update(next) {
+                params = next.params;
+                inputs = next.inputs;
+                const nextKnobs = knobsOf(params);
+                const moved = {};
+                for (const k of Object.keys(nextKnobs)) if (nextKnobs[k] !== knobs[k]) moved[k] = nextKnobs[k];
+                knobs = nextKnobs;
+                if (moved.energy !== undefined) st.setLiveEnergy(moved.energy);
+                if (Object.keys(moved).length) st.setKnobs(moved);
+                const nextStation = stationOf(params, inputs);
+                // A new station: the waiting songs were made for the old one; drop them, and
+                // the want that follows is answered with the new one.
+                if (nextStation !== station) { station = nextStation; st.flushQueue(); }
+                else if (Object.keys(moved).some((k) => k !== 'energy')) st.flushQueue();
+                pushState(true);
+            },
+            setPlayhead(samples) {
+                st.setPlayhead(samples);
+            },
+            act(action, args) {
+                if (action === 'skip') { st.skip(); return true; }
+                if (action === 'skipTo') { st.skipTo(Number(args.song)); return true; }
+                if (action === 'more') {
+                    // The song on air, again with the next seed: its style and words, a new take.
+                    const s = st.stats.songs.find((g) => g.onAir);
+                    const like = s ? requests.get(s.index) : null;
+                    if (!like) return false;
+                    count += 1;
+                    enqueue(Object.assign({}, like, { seed: ++seed, tag: `${like.tag.replace(/ #\d+$/, '')} #${count}` }), true);
+                    pushState(true);
+                    return true;
+                }
+                if (action === 'stats') return st.stats;
+                throw new Error(`Song radio has no action '${action}'.`);
+            },
+            stop() {
+                if (st && st.running) st.stop();
+            },
+        };
+    },
+};
+
+module.exports = { YUE2_SONGS_BLUEPRINT };

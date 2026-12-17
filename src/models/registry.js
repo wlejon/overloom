@@ -49,6 +49,7 @@ const {
 } = require('./blueprints/meters.js');
 const { MINT_BLUEPRINT, SAVED_BLUEPRINT } = require('./blueprints/mint.js');
 const { YUE2_ENDLESS_BLUEPRINT, MUSIC_TAGS_BLUEPRINT } = require('./blueprints/live_music.js');
+const { YUE2_SONGS_BLUEPRINT } = require('./blueprints/song_radio.js');
 
 class BlueprintRegistry {
     constructor() {
@@ -122,6 +123,7 @@ function createDefaultRegistry() {
        .register(MUSIC_TAGS_BLUEPRINT)
        .register(MUSIC_ATLAS_BLUEPRINT)
        .register(YUE2_ENDLESS_BLUEPRINT)
+       .register(YUE2_SONGS_BLUEPRINT)
        .register(VOICE_MATCH_BLUEPRINT)
        .register(CLAP_BLUEPRINT)
        .register(VECTOR_COSINE_BLUEPRINT)
@@ -218,6 +220,30 @@ function createStarterFlow(template = 'create-image', preferredModel = null) {
             { nodeId: nMusic.id, key: 'percussion', label: 'Percussion', advanced: true },
             { nodeId: nMusic.id, key: 'seed', label: 'Seed', advanced: true, hint: 'Taken when it starts.' },
             { nodeId: nMusic.id, key: 'score', label: 'Lock to a score (ABC)', advanced: true },
+        ];
+        return g;
+    }
+
+    if (template === 'song-radio') {
+        const g = new FlowGraph({ name: 'Song Radio (YuE2)' });
+        const nSongs = g.addNode({
+            id: 'songs_1',
+            blueprint: 'music.yue2_songs',
+            title: 'Song Radio',
+            x: 140, y: 120,
+            params: { model: preferredModel || 'YuE2-3B', voice: 'none', seed: 1 },
+        });
+        g.stage.primaryNodeId = nSongs.id;
+        g.promoted = [
+            { nodeId: nSongs.id, key: 'style', label: 'Station', role: 'prompt' },
+            { nodeId: nSongs.id, key: 'model', label: 'Music model' },
+            { nodeId: nSongs.id, key: 'voice', label: 'Wordless voice' },
+            { nodeId: nSongs.id, key: 'lyrics', label: 'Words of your own' },
+            { nodeId: nSongs.id, key: 'energy', label: 'Energy', group: 'feel' },
+            { nodeId: nSongs.id, key: 'valence', label: 'Melancholic ↔ uplifting', group: 'feel' },
+            { nodeId: nSongs.id, key: 'electronic', label: 'Acoustic ↔ electronic', group: 'feel' },
+            { nodeId: nSongs.id, key: 'density', label: 'Sparse ↔ full band', group: 'feel' },
+            { nodeId: nSongs.id, key: 'seed', label: 'Seed', advanced: true },
         ];
         return g;
     }

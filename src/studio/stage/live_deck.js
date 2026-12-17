@@ -40,6 +40,8 @@ class LiveDeck {
                 <div class="live-controls">
                     <button class="btn btn-primary live-play">Play</button>
                     <button class="btn live-keep" title="Keep the last 30 s heard as a take (K)">Keep 30 s</button>
+                    <button class="btn live-skip live-song-only" title="On to the next song">Skip</button>
+                    <button class="btn live-more live-song-only" title="A new take of the song playing, next">More like this</button>
                     <div class="live-meter" title="Level"><div class="live-meter-fill"></div></div>
                     <label class="live-volume" title="Volume">Vol <input type="range" min="0" max="1" step="0.01" value="0.9"></label>
                     <span class="live-status"></span>
@@ -91,12 +93,29 @@ class LiveDeck {
         this.playBtn.addEventListener('click', () => this._cb(this.playing ? 'onStop' : 'onPlay'));
         this.keepBtn = q('.live-keep');
         this.keepBtn.addEventListener('click', () => this._cb('onKeep', 30));
+        // A song stream's own controls (models/blueprints/song_radio.js); the branch row is the endless stream's.
+        q('.live-skip').addEventListener('click', () => this.playing && this._cb('onAct', 'skip', {}));
+        q('.live-more').addEventListener('click', () => this.playing && this._cb('onAct', 'more', {}));
+        this.hintEl = q('.live-hint');
+        this.branchesEl = q('.live-branches');
+        this._setSongs(false);
         q('.live-volume input').addEventListener('input', (e) => this._cb('onVolume', parseFloat(e.target.value)));
         if (typeof ResizeObserver === 'function') new ResizeObserver(() => this._drawLane()).observe(this.laneWrap);
         this.setStatus('idle');
     }
 
     _cb(name, ...a) { if (this.callbacks[name]) this.callbacks[name](...a); }
+
+    /** A stream of whole songs (Skip, More like this) or one endless piece (branches). */
+    _setSongs(on) {
+        if (this._songs === on) return;
+        this._songs = on;
+        for (const b of this.root.querySelectorAll('.live-song-only')) b.style.display = on ? '' : 'none';
+        this.branchesEl.style.display = on ? 'none' : '';
+        this.hintEl.textContent = on
+            ? 'Change the station, voice or a knob: the next song takes it. Energy is heard on this one.'
+            : 'Change the style or a knob while it plays: the lane shows when it will be heard.';
+    }
 
     setTitle(text) { this.titleEl.textContent = text; }
 
@@ -136,6 +155,7 @@ class LiveDeck {
         for (const c of state.chunks || []) this.history.set(c.index, { tag: c.tag, how: c.how, change: c.change });
         if (this.status === 'starting') this.setStatus('playing');
         this.lockedEl.style.display = state.scoreLocked ? '' : 'none';
+        this._setSongs(state.kind === 'songs');
         this._renderText();
         this._renderBranches();
         this._drawLane();
@@ -180,6 +200,7 @@ class LiveDeck {
     _renderText() {
         const s = this.state;
         if (!s || this.status !== 'playing') return;
+        if (s.kind === 'songs') { this._renderSongText(s); return; }
         const playing = this.history.get(Math.floor(this.playheadSec / this._chunkSeconds()));
         this.nowEl.textContent = (playing && playing.tag) || s.tag || '';
         const next = (s.planned || []).filter((p) => p.seconds > this.playheadSec).sort((a, b) => a.seconds - b.seconds)[0];
@@ -190,6 +211,20 @@ class LiveDeck {
         } else {
             this.nextEl.textContent = '';
         }
+    }
+
+    // Songs: the one under the playhead, how far into it, and the next one's readiness.
+    _renderSongText(s) {
+        const t = this.playheadSec;
+        const segs = s.segments || [];
+        const on = segs.filter((g) => g.start <= t && (g.end == null || t < g.end)).pop();
+        this.nowEl.textContent = (on && on.tag) || s.tag || 'Making the first song…';
+        const waiting = (s.songs || []).filter((g) => !g.onAir && (g.start == null || g.start > t));
+        const next = waiting[0];
+        if (!next) { this.nextEl.textContent = ''; return; }
+        const into = on ? formatClock(t - on.start) : '';
+        const len = on && on.end != null ? ` of ${formatClock(on.end - on.start)}` : '';
+        this.nextEl.innerHTML = `${into ? `${into}${len} · ` : ''}next <b>${escapeHtml(next.tag)}</b>${next.ready ? ', ready' : ', being made'}`;
     }
 
     _drawLane() {
@@ -203,14 +238,24 @@ class LiveDeck {
         g.fillRect(0, 0, w, h);
         const t0 = this.playheadSec - LANE_BEFORE, t1 = this.playheadSec + LANE_AFTER;
         const x = (t) => (t - t0) / (t1 - t0) * w;
-        const cs = this._chunkSeconds();
-        const first = Math.max(0, Math.floor(t0 / cs)), last = Math.ceil(t1 / cs);
+        // What the lane shows: a song stream's songs (from their start to their end, or on
+        // past the lane while one is still being made), else the endless stream's parts.
+        const blocks = [];
+        const segs = this.state && this.state.segments;
+        if (segs) {
+            for (const s of segs) blocks.push({ tag: s.tag, how: s.how, start: s.start, end: s.end == null ? t1 + 1 : s.end, change: true });
+        } else {
+            const cs = this._chunkSeconds();
+            for (let k = Math.max(0, Math.floor(t0 / cs)); k <= Math.ceil(t1 / cs); k++) {
+                const c = this.history.get(k);
+                if (c) blocks.push({ tag: c.tag, how: c.how, change: c.change, start: k * cs, end: (k + 1) * cs });
+            }
+        }
         g.font = '11px sans-serif';
-        for (let k = first; k <= last; k++) {
-            const c = this.history.get(k);
-            if (!c) continue;
-            const a = x(k * cs), b = x((k + 1) * cs);
-            const past = (k + 1) * cs <= this.playheadSec;
+        for (const c of blocks) {
+            if (c.end < t0 || c.start > t1) continue;
+            const a = x(c.start), b = x(c.end);
+            const past = c.end <= this.playheadSec;
             g.fillStyle = `hsla(${hueOf(c.tag || '')}, 55%, ${past ? 28 : 42}%, 1)`;
             g.fillRect(a + 1, 14, b - a - 2, h - 22);
             if (c.change) { g.fillStyle = '#f59e0b'; g.fillRect(a, 10, 2, h - 14); }
@@ -219,8 +264,9 @@ class LiveDeck {
             g.beginPath();
             g.rect(a + 4, 14, b - a - 8, h - 22);
             g.clip();
-            g.fillText(c.tag || '', a + 6, 32);
-            if (c.how) { g.fillStyle = '#a3abbe'; g.fillText(c.how, a + 6, 47); }
+            const tx = Math.max(a, 0) + 6; // a song begun left of the lane keeps its name in view
+            g.fillText(c.tag || '', tx, 32);
+            if (c.how) { g.fillStyle = '#a3abbe'; g.fillText(c.how, tx, 47); }
             g.restore();
         }
         // Planned changes, in time order; a label only where the one before it has ended

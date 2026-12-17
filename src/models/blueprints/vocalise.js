@@ -75,4 +75,40 @@ function vocaliseSheet(voice, style, seed) {
     return { name, sheet: `[Instrumental]\n\n[Chorus]\n${hook.join('\n')}\n\n[Interlude]\n\n[Instrumental]\n` };
 }
 
-module.exports = { VOCALISE_STYLES, vocaliseFor, vocaliseSheet };
+// Whole songs' shapes: where the verses and choruses fall, and where it is instrumental.
+const SONG_SHAPES = [
+    ['Verse', 'Chorus', 'Instrumental', 'Verse', 'Chorus', 'Bridge', 'Chorus'],
+    ['Verse', 'Pre-Chorus', 'Chorus', 'Interlude', 'Verse', 'Chorus', 'Chorus'],
+    ['Verse', 'Chorus', 'Verse', 'Chorus', 'Instrumental', 'Chorus'],
+];
+const INSTRUMENTAL_SONGS = [
+    '[Intro]\n\n[Instrumental]\n\n[Interlude]\n\n[Instrumental]\n\n[Outro]\n',
+    '[Intro]\n\n[Instrumental]\n\n[Bridge]\n\n[Instrumental]\n\n[Outro]\n',
+    '[Intro]\n\n[Instrumental]\n\n[Interlude]\n\n[Instrumental]\n\n[Interlude]\n\n[Outro]\n',
+];
+
+/**
+ * A whole song's lyric sheet for YuE2's song stream: `lyrics` as given (words of
+ * your own), else an instrumental shape ('none'), else a wordless one: the
+ * palette's hook on every chorus, its syllables in the verses ('hybrid' leaves
+ * the verses instrumental). Returns { name, sheet }.
+ */
+function songSheet(voice, style, seed, lyrics = '') {
+    const words = String(lyrics || '').trim();
+    if (words) return { name: 'lyrics', sheet: `${words}\n` };
+    const rng = rngFrom((Number(seed) ^ 0x9e3779b9) >>> 0);
+    if (!voice || voice === 'none') return { name: '', sheet: pick(rng, INSTRUMENTAL_SONGS) };
+    const name = voice === 'auto' ? vocaliseFor(style) : (HOOKS[voice] ? voice : 'ethereal');
+    const hook = HOOKS[name](rng);
+    const blocks = ['[Intro]\n'];
+    for (const sec of pick(rng, SONG_SHAPES)) {
+        if (sec === 'Instrumental' || sec === 'Interlude') blocks.push(`[${sec}]\n`);
+        else if (sec === 'Chorus') blocks.push(`[Chorus]\n${hook.join('\n')}\n`);
+        else if (name === 'hybrid') blocks.push('[Instrumental]\n');
+        else blocks.push(`[${sec}]\n${HOOKS[name](rng).slice(0, sec === 'Verse' ? 3 : 2).join('\n')}\n`);
+    }
+    blocks.push('[Outro]\n');
+    return { name, sheet: blocks.join('\n') };
+}
+
+module.exports = { VOCALISE_STYLES, vocaliseFor, vocaliseSheet, songSheet };

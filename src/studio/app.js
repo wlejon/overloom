@@ -366,7 +366,7 @@ class OverloomApp {
     }
 
     _newSession(id) {
-        const mod = id === 'voice-speech' ? 'audio' : ['endless-music', 'music-pad', 'music-map'].includes(id) ? 'music' : 'image';
+        const mod = id === 'voice-speech' ? 'audio' : ['endless-music', 'song-radio', 'music-pad', 'music-map'].includes(id) ? 'music' : 'image';
         // Voice Blend and Voice Direction need a Base checkpoint (its speaker encoder), so it keeps the one it names.
         // Image Dials wants a model with controls: Krea 2 when it is here.
         const kreas = id === 'image-dials' ? this.collectInstalledModels('image').filter((m) => /krea-2/i.test(m.id)) : [];

@@ -37,8 +37,8 @@ const live = {
         const n = a.samples.length;
         const mono = new Float32Array(n);
         for (let i = 0; i < n; i++) mono[i] = a.right ? 0.5 * (a.samples[i] + a.right[i]) : a.samples[i];
-        // The tag it was made under: a pad's blend reads "jazz trio 62%".
-        const asked = name === 'Live' ? '' : name.replace(/\s*\d+%$/, '');
+        // The tag it was made under: a pad's blend reads "jazz trio 62%", a song "jazz trio #3".
+        const asked = name === 'Live' ? '' : name.replace(/\s*(\d+%|#\d+)$/, '');
         this.hub.local.call('soundsLike', { samples: mono, sampleRate: a.sampleRate, asked }).then((s) => {
             if (!s || !this.graph.takes.includes(take)) return;
             take.metrics.soundsLike = s;

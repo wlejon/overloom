@@ -73,6 +73,8 @@ Click the workspace name at the top left (or press `W`) to choose what to make. 
 
 ![Endless Music playing, with two branches built beside it](docs/screenshots/live.png)
 
+![Song Radio playing its second song, the next one ready, and what CLAP hears in it](docs/screenshots/songs.png)
+
 ### Model controls
 
 Some models can be steered by more than their prompt. Under **Model controls** (or **Voice controls**) the inspector shows what the selected model offers, read from its control pack the first time the model is picked:

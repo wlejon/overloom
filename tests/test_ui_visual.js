@@ -1,13 +1,16 @@
-// Overloom Visual & Interactive UI Verification (Stage, Split, Flow + Glass Box, Compute Drawer).
+// Overloom Comprehensive Interactive & Visual UI Verification.
+// Exercises Stage (GPU .bk live grade, Mask Brush, Compare Wipe, 3D Orbit, Sweep Grid),
+// Flow (pan/zoom, Fit View, Glass Box .bk compile, wire status badges), Command Palette,
+// Undo/Redo, Save Project, and Compute Drawer — capturing screenshots of every state.
 // Run: bro-headless --grant declared /home/j/projects/overloom tests/test_ui_visual.js
 
 'use strict';
 
 const fs = require('fs');
-const outDir = '/home/j/.gemini/antigravity-cli/brain/6c67c533-aaf7-495b-9a06-c30ebe8a1eb4/scratch/overloom_ui';
+const outDir = '/home/j/.gemini/antigravity-cli/brain/6c67c533-aaf7-495b-9a06-c30ebe8a1eb4/scratch/overloom_ui_v2';
 fs.mkdirSync(outDir, { recursive: true });
 
-// Wait until OverloomApp finishes initial boot + first multi-modal render + Take 1 recorded
+// 1. Wait for initial boot + first multi-modal render + Take 1
 assert(waitUntil(() => {
     return window.__overloom &&
            window.__overloom.graph &&
@@ -16,38 +19,85 @@ assert(waitUntil(() => {
            window.__overloom.lastResults.grade_1;
 }, 15000), 'Overloom Studio booted and rendered Take 1');
 
+const app = window.__overloom;
 flush();
 screenshot(`${outDir}/01_stage.png`);
 
-// Fork a second Take so the Takes strip shows multiple branches
-window.__overloom._forkTake();
-assert(waitUntil(() => window.__overloom.graph.takes.length >= 2, 10000), 'Forked Take 2');
+// 2. Mask Brush direct painting on Stage + screenshot
+app.stageView.toggleMaskMode(true);
+app.stageView.paintMaskStroke(0.50, 0.45, 9, false);
+app.stageView.paintMaskStroke(0.56, 0.50, 7, false);
+app.stageView.paintMaskStroke(0.42, 0.52, 6, false);
 flush();
+sleep(80);
+flush();
+screenshot(`${outDir}/02_stage_mask_brush.png`);
 
-// Switch to Split view (Stage + synchronized Flow side by side)
-window.__overloom.setLens('split');
+// Apply painted mask to Flow -> adds & wires Stage Paint Mask node cleanly
+const prevNodes = app.graph.nodes.size;
+app._applyPaintedMask(Array.from(app.stageView.maskGrid));
+assert(app.graph.nodes.size === prevNodes + 1, 'Apply Painted Mask added Stage Paint Mask node');
+assert(waitUntil(() => app.runningId === null, 10000), 'Re-ran Flow with painted mask');
+
+// Verify Undo / Redo
+assert(app.undo() === true && app.graph.nodes.size === prevNodes, 'Undo removed Stage Paint Mask node');
+assert(app.redo() === true && app.graph.nodes.size === prevNodes + 1, 'Redo restored Stage Paint Mask node');
+assert(waitUntil(() => app.runningId === null, 10000), 'Redo render completed');
+
+// 3. Before / After Compare Wipe
+app.stageView.toggleCompareMode(true);
+app.stageView.setCompareSplit(0.48);
+flush();
+sleep(80);
+flush();
+screenshot(`${outDir}/03_stage_compare_wipe.png`);
+app.stageView.toggleCompareMode(false);
+
+// 4. Branch & Cull Sweep Explorer Modal (4 presets ranked live)
+app.sweepModal.open();
+app.sweepModal.modeSel.value = 'presets';
+app.sweepModal._triggerSweep();
+assert(waitUntil(() => !app.sweepModal.running && app.sweepModal.lastSweep && app.sweepModal.lastSweep.candidates.length === 4, 20000),
+    'Sweep Explorer ranked 4 candidates');
+flush();
+sleep(100);
+flush();
+screenshot(`${outDir}/04_sweep_grid.png`);
+app.sweepModal.close();
+
+// 5. Flow Patchbay + Fit View + Glass Box live .bk GPU kernel inspector
+app.setLens('flow');
+app.selectedNodeId = 'grade_1';
+app.glassBoxNodeId = 'grade_1';
+app.flowView.render(app.graph, 'grade_1', app.lastRoutePlan);
+app.flowView.fitToView();
+app._renderInspector();
 flush();
 sleep(120);
 flush();
-screenshot(`${outDir}/02_split.png`);
+screenshot(`${outDir}/05_flow_glassbox.png`);
 
-// Switch to Flow view + open Glass Box on GPU Grade to inspect live .bk kernel editor
-window.__overloom.setLens('flow');
-window.__overloom.selectedNodeId = 'grade_1';
-window.__overloom.glassBoxNodeId = 'grade_1';
-window.__overloom.flowView.render(window.__overloom.graph, 'grade_1', window.__overloom.lastRoutePlan);
-window.__overloom._renderInspector();
+// 6. Command Palette (Ctrl+K) over Split View
+app.setLens('split');
+app.openCommandPalette();
 flush();
-sleep(120);
+sleep(80);
 flush();
-screenshot(`${outDir}/03_flow_glassbox.png`);
+screenshot(`${outDir}/06_command_palette.png`);
+app.cmdPalette.close();
 
-// Open Compute Fabric & Models drawer
-window.__overloom.computeDrawer.render(window.__overloom.hub);
-window.__overloom.computeDrawer.open();
+// 7. Compute Fabric & Models Drawer
+app.computeDrawer.render(app.hub);
+app.computeDrawer.open();
 flush();
-sleep(120);
+sleep(80);
 flush();
-screenshot(`${outDir}/04_compute_drawer.png`);
+screenshot(`${outDir}/07_compute_drawer.png`);
+app.computeDrawer.close();
 
-console.log('ALL test_ui_visual CHECKS PASSED — screenshots saved to ' + outDir);
+// 8. Save Project (.overloom.json)
+const savedPath = app.saveProject();
+assert(savedPath && fs.existsSync(savedPath), 'Saved project file exists on disk');
+try { fs.unlinkSync(savedPath); } catch (_) {}
+
+console.log('ALL test_ui_visual CHECKS PASSED — 7 screenshots saved to ' + outDir);

@@ -85,6 +85,7 @@ function defaultSearchDirs(extraDirs = []) {
     const home = typeof os.homedir === 'function' ? os.homedir() : '';
     if (home) {
         add(path.join(home, '.local', 'share', 'overloom', 'models'));
+        add(path.join(home, 'models'));
         add(path.join(home, 'projects', 'brodiffusion', 'weights'));
         add(path.join(home, 'projects', 'brolm', 'weights'));
     }

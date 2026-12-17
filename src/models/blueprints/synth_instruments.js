@@ -344,10 +344,31 @@ const MASK_SHAPE_BLUEPRINT = {
     async run(ctx) {
         const w = Math.max(64, Math.round(ctx.params.width || 512));
         const h = Math.max(64, Math.round(ctx.params.height || 512));
+        const invert = Boolean(ctx.params.invert);
+
+        // If the Stage Mask Brush supplied painted alpha bytes, use them directly!
+        if (Array.isArray(ctx.params.paintedGrid) && ctx.params.paintedGrid.length === 64 * 64) {
+            const grid = ctx.params.paintedGrid;
+            const rgba = new Uint8Array(w * h * 4);
+            for (let y = 0; y < h; y++) {
+                const gy = Math.min(63, Math.floor((y / h) * 64));
+                for (let x = 0; x < w; x++) {
+                    const gx = Math.min(63, Math.floor((x / w) * 64));
+                    let m = Math.max(0, Math.min(1, grid[gy * 64 + gx] / 255));
+                    if (invert) m = 1.0 - m;
+                    const v = Math.round(m * 255);
+                    const o = (y * w + x) * 4;
+                    rgba[o] = v; rgba[o + 1] = v; rgba[o + 2] = v; rgba[o + 3] = 255;
+                }
+            }
+            return {
+                mask: createMediaValue('mask', { width: w, height: h, rgba, tensor: makeGpuImageTensorFromRgba8(rgba, w, h) }, { width: w, height: h }),
+            };
+        }
+
         const shape = String(ctx.params.shape || 'radial');
         const radius = Number(ctx.params.radius ?? 0.45);
         const feather = Math.max(0.005, Number(ctx.params.feather ?? 0.25));
-        const invert = Boolean(ctx.params.invert);
         const rgba = new Uint8Array(w * h * 4);
 
         for (let y = 0; y < h; y++) {

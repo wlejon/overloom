@@ -1,6 +1,10 @@
-// Overloom Blueprint — Pure-JS SD 1.5 / LCM Synthesis Engine on bro.tensor.
-// Runs CLIP-L text encoder + UNet2D + AutoencoderKL VAE entirely in JavaScript over bro.tensor,
-// caches weights in WeightResidencyCache, streams live step previews, and supports cancellation.
+// Overloom Blueprint — Upgraded Pure-JS SD 1.5 / LCM Synthesis Engine on bro.tensor.
+// Full CLIP-L + UNet2D + AutoencoderKL (Encoder + Decoder) supporting:
+//   - txt2img, img2img (with VAE Encoder + strength), and feathered mask inpainting
+//   - Classifier-Free Guidance (CFG) with negative prompts
+//   - Selectable schedulers: LCM, Euler, Euler-A, DDIM, DPM-Solver++ (2M)
+//   - On-GPU LoRA hot-patching with clean automatic base restoration
+//   - Live step-by-step latent RGB previews + cancellation + WeightResidencyCache
 
 'use strict';
 
@@ -18,60 +22,36 @@ const {
     latent4ToPreviewRgba,
     chwToRgbaOutputs,
 } = require('../core/nn.js');
+const {
+    SD15_ALPHAS,
+    buildTimesteps,
+    addNoiseToLatent,
+    blendInpaintLatent,
+    schedulerStep,
+} = require('../core/schedulers.js');
+const { patchWeightBundleWithLoras } = require('../core/lora.js');
 
 const SD15_VAE_SCALE = 0.18215;
-
-// Build SD 1.5 scaled-linear beta schedule (1000 training timesteps).
-function buildAlphasCumprod(numTrainSteps = 1000, betaStart = 0.00085, betaEnd = 0.012) {
-    const out = new Float64Array(numTrainSteps);
-    const s0 = Math.sqrt(betaStart);
-    const s1 = Math.sqrt(betaEnd);
-    let prod = 1.0;
-    for (let i = 0; i < numTrainSteps; i++) {
-        const b = Math.pow(s0 + (s1 - s0) * (i / (numTrainSteps - 1)), 2);
-        prod *= (1.0 - b);
-        out[i] = prod;
-    }
-    return out;
-}
-
-const ALPHAS_CUMPROD = buildAlphasCumprod();
-
-function buildLcmTimesteps(steps, origSteps = 50) {
-    const k = Math.floor(1000 / origSteps);
-    const orig = [];
-    for (let i = 0; i < origSteps; i++) orig.push((i + 1) * k - 1);
-    const out = [];
-    const stride = origSteps / steps;
-    for (let i = 0; i < steps; i++) {
-        const idx = Math.max(0, Math.min(origSteps - 1, Math.floor((origSteps - 1) - i * stride)));
-        out.push(orig[idx]);
-    }
-    return out;
-}
 
 function loadSd15Weights(modelDir, deviceIndex, weightCache) {
     const cacheKey = `sd15:${modelDir}@${deviceIndex}`;
     const existing = weightCache ? weightCache.get(cacheKey) : null;
     if (existing) return existing;
 
-    const dtype = 'fp32'; // Use FP32 for rock-solid parity across Vulkan/CUDA/CPU
+    const dtype = 'fp32';
     const clipPath = path.join(modelDir, 'text_encoder', 'model.safetensors');
     const unetPath = path.join(modelDir, 'unet', 'diffusion_pytorch_model.safetensors');
     const vaePath  = path.join(modelDir, 'vae', 'diffusion_pytorch_model.safetensors');
 
     if (!fs.existsSync(clipPath) || !fs.existsSync(unetPath) || !fs.existsSync(vaePath)) {
         throw new Error(
-            `SD 1.5 checkpoint directory '${modelDir}' is missing text_encoder/unet/vae safetensors`
+            `SD 1.5 checkpoint '${modelDir}' is missing text_encoder/unet/vae safetensors`
         );
     }
 
     const clip = new WeightBundle('clip').loadSafetensors(clipPath, { dtype });
     const unet = new WeightBundle('unet').loadSafetensors(unetPath, { dtype });
-    const vae  = new WeightBundle('vae').loadSafetensors(vaePath, {
-        dtype,
-        filter: (k) => k.startsWith('decoder.') || k.startsWith('post_quant_conv.'),
-    });
+    const vae  = new WeightBundle('vae').loadSafetensors(vaePath, { dtype });
 
     let tokenizer = null;
     if (typeof bro !== 'undefined' && bro.lm && typeof bro.lm.loadClipTokenizer === 'function') {
@@ -133,9 +113,6 @@ function encodeClipPrompt(bundle, promptText) {
         scope.track(posView);
         t.addInplace(hidden, posView);
 
-        // QuickGELU helper: x * sigmoid(1.702 * x) via exact GELU/silu (CLIP quick_gelu)
-        const causal = true;
-
         for (let i = 0; i < 12; i++) {
             const p = `text_model.encoder.layers.${i}`;
             const ln1 = scope.alloc(L, D, 'fp32');
@@ -151,7 +128,7 @@ function encodeClipPrompt(bundle, promptText) {
             const K = linearBatched(scope, bundle.clip.get(`${p}.self_attn.k_proj.weight`), bundle.clip.get(`${p}.self_attn.k_proj.bias`), ln1);
             const V = linearBatched(scope, bundle.clip.get(`${p}.self_attn.v_proj.weight`), bundle.clip.get(`${p}.self_attn.v_proj.bias`), ln1);
             const attn = scope.alloc(L, D, 'fp32');
-            t.flashAttentionForward(Q, K, V, null, numHeads, causal, attn);
+            t.flashAttentionForward(Q, K, V, null, numHeads, true, attn);
             const attnOut = linearBatched(scope, bundle.clip.get(`${p}.self_attn.out_proj.weight`), bundle.clip.get(`${p}.self_attn.out_proj.bias`), attn);
             t.addInplace(hidden, attnOut);
 
@@ -164,12 +141,11 @@ function encodeClipPrompt(bundle, promptText) {
                 1e-5
             );
             const fc1 = linearBatched(scope, bundle.clip.get(`${p}.mlp.fc1.weight`), bundle.clip.get(`${p}.mlp.fc1.bias`), ln2);
-            // QuickGELU: x * sigmoid(1.702 * x)
             const scaled = fc1.clone();
             scope.track(scaled);
             t.scaleInplace(scaled, 1.702);
             const sig = scope.alloc(L, fc1.cols, 'fp32');
-            t.siluForward(scaled, sig); // silu(1.702*x) = 1.702 * x * sigmoid(1.702*x)
+            t.siluForward(scaled, sig);
             t.scaleInplace(sig, 1.0 / 1.702);
 
             const fc2 = linearBatched(scope, bundle.clip.get(`${p}.mlp.fc2.weight`), bundle.clip.get(`${p}.mlp.fc2.bias`), sig);
@@ -190,7 +166,7 @@ function encodeClipPrompt(bundle, promptText) {
     }
 }
 
-// ── SD 1.5 ResnetBlock2D ─────────────────────────────────────────────────────
+// ── Shared ResnetBlock2D & SpatialTransformer ────────────────────────────────
 function runResnet(scope, wb, prefix, X, tEmb, Cin, Cout, H, W) {
     const t = scope.t;
     const h1 = groupNormSilu(scope, X, wb.get(`${prefix}.norm1.weight`), wb.get(`${prefix}.norm1.bias`), 1, Cin, H, W, 32, 1e-5, true);
@@ -217,26 +193,21 @@ function runResnet(scope, wb, prefix, X, tEmb, Cin, Cout, H, W) {
     return out;
 }
 
-// ── SD 1.5 SpatialTransformer (Self-Attn + Cross-Attn + GEGLU FF) ───────────
 function runSpatialTransformer(scope, wb, prefix, X, context, C, H, W, numHeads = 8) {
     const t = scope.t;
     const HW = H * W;
     const gn = groupNormSilu(scope, X, wb.get(`${prefix}.norm.weight`), wb.get(`${prefix}.norm.bias`), 1, C, H, W, 32, 1e-6, false);
 
-    // proj_in: 1x1 conv or linear
-    const pinW = wb.get(`${prefix}.proj_in.weight`);
-    const pinB = wb.get(`${prefix}.proj_in.bias`);
+    const pinW = wb.get(`${prefix}.proj_in.weight`).view(0, C, C);
+    scope.track(pinW);
     const gnChw = gn.view(0, C, HW);
     scope.track(gnChw);
     const tokens = scope.alloc(HW, C, 'fp32');
     t.transpose2d(gnChw, tokens);
-
-    const pinW2d = pinW.view(0, C, C);
-    scope.track(pinW2d);
-    let h = linearBatched(scope, pinW2d, pinB, tokens);
+    let h = linearBatched(scope, pinW, wb.get(`${prefix}.proj_in.bias`), tokens);
 
     const bp = `${prefix}.transformer_blocks.0`;
-    // 1. Self-attention
+    // Self-attention
     const n1 = scope.alloc(HW, C, 'fp32');
     t.layernormForwardInferenceBatched(h, wb.get(`${bp}.norm1.weight`), wb.get(`${bp}.norm1.bias`), n1, 1e-5);
     const q1 = linearBatched(scope, wb.get(`${bp}.attn1.to_q.weight`), null, n1);
@@ -247,7 +218,7 @@ function runSpatialTransformer(scope, wb, prefix, X, context, C, H, W, numHeads 
     const o1 = linearBatched(scope, wb.get(`${bp}.attn1.to_out.0.weight`), wb.get(`${bp}.attn1.to_out.0.bias`), a1);
     t.addInplace(h, o1);
 
-    // 2. Cross-attention to CLIP context
+    // Cross-attention
     const n2 = scope.alloc(HW, C, 'fp32');
     t.layernormForwardInferenceBatched(h, wb.get(`${bp}.norm2.weight`), wb.get(`${bp}.norm2.bias`), n2, 1e-5);
     const q2 = linearBatched(scope, wb.get(`${bp}.attn2.to_q.weight`), null, n2);
@@ -258,7 +229,7 @@ function runSpatialTransformer(scope, wb, prefix, X, context, C, H, W, numHeads 
     const o2 = linearBatched(scope, wb.get(`${bp}.attn2.to_out.0.weight`), wb.get(`${bp}.attn2.to_out.0.bias`), a2);
     t.addInplace(h, o2);
 
-    // 3. GEGLU feed-forward
+    // GEGLU FF
     const n3 = scope.alloc(HW, C, 'fp32');
     t.layernormForwardInferenceBatched(h, wb.get(`${bp}.norm3.weight`), wb.get(`${bp}.norm3.bias`), n3, 1e-5);
     const ff1 = linearBatched(scope, wb.get(`${bp}.ff.net.0.proj.weight`), wb.get(`${bp}.ff.net.0.proj.bias`), n3);
@@ -267,7 +238,6 @@ function runSpatialTransformer(scope, wb, prefix, X, context, C, H, W, numHeads 
     const ff2 = linearBatched(scope, wb.get(`${bp}.ff.net.2.weight`), wb.get(`${bp}.ff.net.2.bias`), geglu);
     t.addInplace(h, ff2);
 
-    // proj_out + residual
     const poutW = wb.get(`${prefix}.proj_out.weight`).view(0, C, C);
     scope.track(poutW);
     const projOut = linearBatched(scope, poutW, wb.get(`${prefix}.proj_out.bias`), h);
@@ -278,13 +248,12 @@ function runSpatialTransformer(scope, wb, prefix, X, context, C, H, W, numHeads 
     return chwOut;
 }
 
-// ── SD 1.5 UNet2D Forward (single noise prediction step) ─────────────────────
+// ── SD 1.5 UNet2D Forward ────────────────────────────────────────────────────
 function runSd15UnetStep(bundle, latent, timestep, context, H, W) {
     const wb = bundle.unet;
     const t = bro.tensor;
     const scope = new TensorScope('fp32');
     try {
-        // Timestep embedding: 320 -> 1280 -> silu -> 1280
         const tSin = scope.alloc(1, 320, 'fp32');
         tSin.upload(makeSinusoidalTimestep(timestep, 320, true, 0));
         const te1 = linearBatched(scope, wb.get('time_embedding.linear_1.weight'), wb.get('time_embedding.linear_1.bias'), tSin);
@@ -292,12 +261,10 @@ function runSd15UnetStep(bundle, latent, timestep, context, H, W) {
         t.siluForward(te1, te1Act);
         const tEmb = linearBatched(scope, wb.get('time_embedding.linear_2.weight'), wb.get('time_embedding.linear_2.bias'), te1Act);
 
-        // Input conv: 4 -> 320
         let cur = conv2d(scope, latent, wb.get('conv_in.weight'), wb.get('conv_in.bias'), 1, 4, H, W, 320, 3, 3, 1, 1, 1, 1).tensor;
         let curC = 320, curH = H, curW = W;
         const skips = [{ tensor: cur, C: curC, H: curH, W: curW }];
 
-        // Down blocks: [320 (attn), 640 (attn), 1280 (attn), 1280 (no attn)]
         const downCfg = [
             { outC: 320, hasAttn: true,  hasDown: true  },
             { outC: 640, hasAttn: true,  hasDown: true  },
@@ -309,27 +276,21 @@ function runSd15UnetStep(bundle, latent, timestep, context, H, W) {
             for (let r = 0; r < 2; r++) {
                 cur = runResnet(scope, wb, `down_blocks.${b}.resnets.${r}`, cur, tEmb, curC, cfg.outC, curH, curW);
                 curC = cfg.outC;
-                if (cfg.hasAttn) {
-                    cur = runSpatialTransformer(scope, wb, `down_blocks.${b}.attentions.${r}`, cur, context, curC, curH, curW, 8);
-                }
+                if (cfg.hasAttn) cur = runSpatialTransformer(scope, wb, `down_blocks.${b}.attentions.${r}`, cur, context, curC, curH, curW, 8);
                 skips.push({ tensor: cur, C: curC, H: curH, W: curW });
             }
             if (cfg.hasDown) {
                 const ds = conv2d(scope, cur, wb.get(`down_blocks.${b}.downsamplers.0.conv.weight`), wb.get(`down_blocks.${b}.downsamplers.0.conv.bias`),
                     1, curC, curH, curW, curC, 3, 3, 2, 2, 1, 1);
-                cur = ds.tensor;
-                curH = ds.H;
-                curW = ds.W;
+                cur = ds.tensor; curH = ds.H; curW = ds.W;
                 skips.push({ tensor: cur, C: curC, H: curH, W: curW });
             }
         }
 
-        // Mid block
         cur = runResnet(scope, wb, 'mid_block.resnets.0', cur, tEmb, 1280, 1280, curH, curW);
         cur = runSpatialTransformer(scope, wb, 'mid_block.attentions.0', cur, context, 1280, curH, curW, 8);
         cur = runResnet(scope, wb, 'mid_block.resnets.1', cur, tEmb, 1280, 1280, curH, curW);
 
-        // Up blocks: [1280 (no attn), 1280 (attn), 640 (attn), 320 (attn)]
         const upCfg = [
             { outC: 1280, hasAttn: false, hasUp: true  },
             { outC: 1280, hasAttn: true,  hasUp: true  },
@@ -345,23 +306,18 @@ function runSd15UnetStep(bundle, latent, timestep, context, H, W) {
                 t.concatNchwChannels([cur, sk.tensor], 1, curH, curW, [curC, sk.C], cat);
                 cur = runResnet(scope, wb, `up_blocks.${b}.resnets.${r}`, cat, tEmb, catC, cfg.outC, curH, curW);
                 curC = cfg.outC;
-                if (cfg.hasAttn) {
-                    cur = runSpatialTransformer(scope, wb, `up_blocks.${b}.attentions.${r}`, cur, context, curC, curH, curW, 8);
-                }
+                if (cfg.hasAttn) cur = runSpatialTransformer(scope, wb, `up_blocks.${b}.attentions.${r}`, cur, context, curC, curH, curW, 8);
             }
             if (cfg.hasUp) {
                 const upH = curH * 2, upW = curW * 2;
                 const up = scope.alloc(1, curC * upH * upW, 'fp32');
                 t.upsampleNearest2xForward(cur, 1, curC, curH, curW, up);
-                const c = conv2d(scope, up, wb.get(`up_blocks.${b}.upsamplers.0.conv.weight`), wb.get(`up_blocks.${b}.upsamplers.0.conv.bias`),
-                    1, curC, upH, upW, curC, 3, 3, 1, 1, 1, 1);
-                cur = c.tensor;
-                curH = upH;
-                curW = upW;
+                cur = conv2d(scope, up, wb.get(`up_blocks.${b}.upsamplers.0.conv.weight`), wb.get(`up_blocks.${b}.upsamplers.0.conv.bias`),
+                    1, curC, upH, upW, curC, 3, 3, 1, 1, 1, 1).tensor;
+                curH = upH; curW = upW;
             }
         }
 
-        // Output norm + silu + conv_out (320 -> 4)
         const outAct = groupNormSilu(scope, cur, wb.get('conv_norm_out.weight'), wb.get('conv_norm_out.bias'), 1, 320, curH, curW, 32, 1e-5, true);
         const eps = conv2d(scope, outAct, wb.get('conv_out.weight'), wb.get('conv_out.bias'), 1, 320, curH, curW, 4, 3, 3, 1, 1, 1, 1).tensor;
         return scope.keep(eps);
@@ -370,52 +326,109 @@ function runSd15UnetStep(bundle, latent, timestep, context, H, W) {
     }
 }
 
-// ── SD 1.5 AutoencoderKL VAE Decoder (4xHxW -> 3x8Hx8W) ──────────────────────
-function decodeSd15Vae(bundle, latent, H, W) {
-    const wb = bundle.vae;
+// ── Shared AutoencoderKL VAE Mid-Block Attention ─────────────────────────────
+function runVaeMidAttention(scope, wb, ap, cur, curH, curW) {
+    const t = scope.t;
+    const HW = curH * curW;
+    const gn = groupNormSilu(scope, cur, wb.get(`${ap}.group_norm.weight`), wb.get(`${ap}.group_norm.bias`), 1, 512, curH, curW, 32, 1e-6, false);
+    const gnChw = gn.view(0, 512, HW);
+    scope.track(gnChw);
+    const tok = scope.alloc(HW, 512, 'fp32');
+    t.transpose2d(gnChw, tok);
+
+    const qK = wb.has(`${ap}.to_q.weight`) ? 'to_q' : 'query';
+    const kK = wb.has(`${ap}.to_k.weight`) ? 'to_k' : 'key';
+    const vK = wb.has(`${ap}.to_v.weight`) ? 'to_v' : 'value';
+    const oK = wb.has(`${ap}.to_out.0.weight`) ? 'to_out.0' : 'proj_attn';
+
+    const Q = linearBatched(scope, wb.get(`${ap}.${qK}.weight`), wb.get(`${ap}.${qK}.bias`), tok);
+    const K = linearBatched(scope, wb.get(`${ap}.${kK}.weight`), wb.get(`${ap}.${kK}.bias`), tok);
+    const V = linearBatched(scope, wb.get(`${ap}.${vK}.weight`), wb.get(`${ap}.${vK}.bias`), tok);
+    const A = scope.alloc(HW, 512, 'fp32');
+    t.flashAttentionForward(Q, K, V, null, 1, false, A);
+    const O = linearBatched(scope, wb.get(`${ap}.${oK}.weight`), wb.get(`${ap}.${oK}.bias`), A);
+    const outChw = scope.alloc(512, HW, 'fp32');
+    t.transpose2d(O, outChw);
+    outChw.reshape(1, 512 * HW);
+    t.addInplace(outChw, cur);
+    return outChw;
+}
+
+// ── AutoencoderKL VAE Encoder (3xHxW -> 4x(H/8)x(W/8) scaled mean) ──────────
+function encodeSd15Vae(vaeBundle, rgba8, srcW, srcH, targetW, targetH) {
+    const wb = vaeBundle;
+    const t = bro.tensor;
+    const scope = new TensorScope('fp32');
+    try {
+        const HW = targetH * targetW;
+        const chw = new Float32Array(3 * HW);
+        for (let y = 0; y < targetH; y++) {
+            const sy = Math.min(srcH - 1, Math.floor((y / targetH) * srcH));
+            for (let x = 0; x < targetW; x++) {
+                const sx = Math.min(srcW - 1, Math.floor((x / targetW) * srcW));
+                const so = (sy * srcW + sx) * 4;
+                const idx = y * targetW + x;
+                chw[idx]          = (rgba8[so] / 255.0) * 2.0 - 1.0;
+                chw[HW + idx]     = (rgba8[so + 1] / 255.0) * 2.0 - 1.0;
+                chw[2 * HW + idx] = (rgba8[so + 2] / 255.0) * 2.0 - 1.0;
+            }
+        }
+        const xIn = scope.alloc(1, 3 * HW, 'fp32');
+        xIn.upload(chw);
+
+        let cur = conv2d(scope, xIn, wb.get('encoder.conv_in.weight'), wb.get('encoder.conv_in.bias'), 1, 3, targetH, targetW, 128, 3, 3, 1, 1, 1, 1).tensor;
+        let curC = 128, curH = targetH, curW = targetW;
+        const downCh = [128, 256, 512, 512];
+        for (let b = 0; b < 4; b++) {
+            const outC = downCh[b];
+            for (let r = 0; r < 2; r++) {
+                cur = runResnet(scope, wb, `encoder.down_blocks.${b}.resnets.${r}`, cur, null, curC, outC, curH, curW);
+                curC = outC;
+            }
+            if (b < 3) {
+                const ds = conv2d(scope, cur, wb.get(`encoder.down_blocks.${b}.downsamplers.0.conv.weight`),
+                    wb.get(`encoder.down_blocks.${b}.downsamplers.0.conv.bias`), 1, curC, curH, curW, curC, 3, 3, 2, 2, 1, 1);
+                cur = ds.tensor; curH = ds.H; curW = ds.W;
+            }
+        }
+
+        cur = runResnet(scope, wb, 'encoder.mid_block.resnets.0', cur, null, 512, 512, curH, curW);
+        cur = runVaeMidAttention(scope, wb, 'encoder.mid_block.attentions.0', cur, curH, curW);
+        cur = runResnet(scope, wb, 'encoder.mid_block.resnets.1', cur, null, 512, 512, curH, curW);
+
+        const act = groupNormSilu(scope, cur, wb.get('encoder.conv_norm_out.weight'), wb.get('encoder.conv_norm_out.bias'), 1, 512, curH, curW, 32, 1e-6, true);
+        const moments = conv2d(scope, act, wb.get('encoder.conv_out.weight'), wb.get('encoder.conv_out.bias'), 1, 512, curH, curW, 8, 3, 3, 1, 1, 1, 1).tensor;
+        const quant = conv2d(scope, moments, wb.get('quant_conv.weight'), wb.get('quant_conv.bias'), 1, 8, curH, curW, 8, 1, 1, 1, 1, 0, 0).tensor;
+
+        // First 4 channels are the mean; multiply by SD15_VAE_SCALE
+        const qHost = quant.download();
+        const latSize = 4 * curH * curW;
+        const mean = new Float32Array(latSize);
+        for (let i = 0; i < latSize; i++) mean[i] = qHost[i] * SD15_VAE_SCALE;
+        return mean;
+    } finally {
+        scope.dispose();
+    }
+}
+
+// ── AutoencoderKL VAE Decoder (4xHxW -> 3x8Hx8W) ────────────────────────────
+function decodeSd15Vae(vaeBundle, latent, H, W, vaeScale = SD15_VAE_SCALE) {
+    const wb = vaeBundle;
     const t = bro.tensor;
     const scope = new TensorScope('fp32');
     try {
         const z = latent.clone();
         scope.track(z);
-        t.scaleInplace(z, 1.0 / SD15_VAE_SCALE);
+        t.scaleInplace(z, 1.0 / vaeScale);
 
         let cur = conv2d(scope, z, wb.get('post_quant_conv.weight'), wb.get('post_quant_conv.bias'), 1, 4, H, W, 4, 1, 1, 1, 1, 0, 0).tensor;
         cur = conv2d(scope, cur, wb.get('decoder.conv_in.weight'), wb.get('decoder.conv_in.bias'), 1, 4, H, W, 512, 3, 3, 1, 1, 1, 1).tensor;
         let curC = 512, curH = H, curW = W;
 
-        // Mid block: resnet0 -> single-head attention -> resnet1
         cur = runResnet(scope, wb, 'decoder.mid_block.resnets.0', cur, null, 512, 512, curH, curW);
-        {
-            const HW = curH * curW;
-            const gn = groupNormSilu(scope, cur, wb.get('decoder.mid_block.attentions.0.group_norm.weight'),
-                wb.get('decoder.mid_block.attentions.0.group_norm.bias'), 1, 512, curH, curW, 32, 1e-6, false);
-            const gnChw = gn.view(0, 512, HW);
-            scope.track(gnChw);
-            const tok = scope.alloc(HW, 512, 'fp32');
-            t.transpose2d(gnChw, tok);
-
-            const qK = wb.has('decoder.mid_block.attentions.0.to_q.weight') ? 'to_q' : 'query';
-            const kK = wb.has('decoder.mid_block.attentions.0.to_k.weight') ? 'to_k' : 'key';
-            const vK = wb.has('decoder.mid_block.attentions.0.to_v.weight') ? 'to_v' : 'value';
-            const oK = wb.has('decoder.mid_block.attentions.0.to_out.0.weight') ? 'to_out.0' : 'proj_attn';
-            const ap = 'decoder.mid_block.attentions.0';
-
-            const Q = linearBatched(scope, wb.get(`${ap}.${qK}.weight`), wb.get(`${ap}.${qK}.bias`), tok);
-            const K = linearBatched(scope, wb.get(`${ap}.${kK}.weight`), wb.get(`${ap}.${kK}.bias`), tok);
-            const V = linearBatched(scope, wb.get(`${ap}.${vK}.weight`), wb.get(`${ap}.${vK}.bias`), tok);
-            const A = scope.alloc(HW, 512, 'fp32');
-            t.flashAttentionForward(Q, K, V, null, 1, false, A);
-            const O = linearBatched(scope, wb.get(`${ap}.${oK}.weight`), wb.get(`${ap}.${oK}.bias`), A);
-            const outChw = scope.alloc(512, HW, 'fp32');
-            t.transpose2d(O, outChw);
-            outChw.reshape(1, 512 * HW);
-            t.addInplace(outChw, cur);
-            cur = outChw;
-        }
+        cur = runVaeMidAttention(scope, wb, 'decoder.mid_block.attentions.0', cur, curH, curW);
         cur = runResnet(scope, wb, 'decoder.mid_block.resnets.1', cur, null, 512, 512, curH, curW);
 
-        // 4 up blocks: [512, 512, 256, 128]
         const upChannels = [512, 512, 256, 128];
         for (let b = 0; b < 4; b++) {
             const outC = upChannels[b];
@@ -427,11 +440,9 @@ function decodeSd15Vae(bundle, latent, H, W) {
                 const upH = curH * 2, upW = curW * 2;
                 const up = scope.alloc(1, curC * upH * upW, 'fp32');
                 t.upsampleNearest2xForward(cur, 1, curC, curH, curW, up);
-                const c = conv2d(scope, up, wb.get(`decoder.up_blocks.${b}.upsamplers.0.conv.weight`),
-                    wb.get(`decoder.up_blocks.${b}.upsamplers.0.conv.bias`), 1, curC, upH, upW, curC, 3, 3, 1, 1, 1, 1);
-                cur = c.tensor;
-                curH = upH;
-                curW = upW;
+                cur = conv2d(scope, up, wb.get(`decoder.up_blocks.${b}.upsamplers.0.conv.weight`),
+                    wb.get(`decoder.up_blocks.${b}.upsamplers.0.conv.bias`), 1, curC, upH, upW, curC, 3, 3, 1, 1, 1, 1).tensor;
+                curH = upH; curW = upW;
             }
         }
 
@@ -443,18 +454,36 @@ function decodeSd15Vae(bundle, latent, H, W) {
     }
 }
 
+function downsampleMaskToLatent(maskVal, latW, latH) {
+    if (!maskVal || !maskVal.payload || !maskVal.payload.rgba) return null;
+    const rgba = maskVal.payload.rgba;
+    const srcW = maskVal.width || maskVal.payload.width;
+    const srcH = maskVal.height || maskVal.payload.height;
+    const out = new Float32Array(latW * latH);
+    for (let y = 0; y < latH; y++) {
+        const sy = Math.min(srcH - 1, Math.floor(((y + 0.5) / latH) * srcH));
+        for (let x = 0; x < latW; x++) {
+            const sx = Math.min(srcW - 1, Math.floor(((x + 0.5) / latW) * srcW));
+            out[y * latW + x] = rgba[(sy * srcW + sx) * 4] / 255.0;
+        }
+    }
+    return out;
+}
+
 const SD15_LCM_BLUEPRINT = {
     id: 'image.sd15_lcm',
-    version: '1.0.0',
+    version: '2.0.0',
     title: 'SD 1.5 / LCM Synthesis',
     category: 'Synthesis',
     kind: 'model',
     modality: 'image',
     estimatedVramBytes: 3.4 * 1024 * 1024 * 1024,
-    description: 'Pure-JS CLIP-L + UNet2D + AutoencoderKL running on bro.tensor with live step previews and exact PyTorch seeds.',
+    description: 'Pure-JS CLIP-L + UNet2D + AutoencoderKL supporting txt2img, img2img, inpainting, CFG, LoRA hot-patching, and 5 schedulers.',
     inputs: [
         { name: 'prompt', label: 'Prompt', modality: 'text', optional: true },
         { name: 'initImage', label: 'Guide Image', modality: 'image', optional: true },
+        { name: 'mask', label: 'Inpaint Mask', modality: 'mask', optional: true },
+        { name: 'lora', label: 'LoRA Stack', modality: 'control', optional: true },
     ],
     outputs: [
         { name: 'image', label: 'Image', modality: 'image' },
@@ -463,9 +492,13 @@ const SD15_LCM_BLUEPRINT = {
     params: [
         { key: 'model', label: 'Checkpoint', type: 'model', default: 'lcm-dreamshaper' },
         { key: 'prompt', label: 'Prompt', type: 'textarea', default: 'minimalist architectural courtyard bathed in warm afternoon sunlight, concrete and cedar, dramatic shadows, 35mm film' },
+        { key: 'negative', label: 'Negative', type: 'text', default: 'blurry, low contrast, watermark' },
+        { key: 'scheduler', label: 'Scheduler', type: 'select', options: ['lcm', 'dpmpp_2m', 'euler', 'euler_a', 'ddim'], default: 'lcm' },
         { key: 'width', label: 'Width', type: 'number', min: 128, max: 1024, step: 64, default: 512 },
         { key: 'height', label: 'Height', type: 'number', min: 128, max: 1024, step: 64, default: 512 },
-        { key: 'steps', label: 'Steps', type: 'number', min: 1, max: 20, step: 1, default: 4 },
+        { key: 'steps', label: 'Steps', type: 'number', min: 1, max: 30, step: 1, default: 4 },
+        { key: 'cfg', label: 'Guidance (CFG)', type: 'range', min: 1.0, max: 12.0, step: 0.25, default: 1.0 },
+        { key: 'strength', label: 'Denoise Strength', type: 'range', min: 0.1, max: 1.0, step: 0.05, default: 0.75 },
         { key: 'seed', label: 'Seed', type: 'number', min: 0, max: 2147483647, step: 1, default: 42 },
     ],
 
@@ -476,85 +509,120 @@ const SD15_LCM_BLUEPRINT = {
         const modelName = String(ctx.params.model || 'lcm-dreamshaper');
         const modelDir = ctx.store ? ctx.store.find(modelName) : null;
         if (!modelDir) {
-            throw new Error(
-                `Model '${modelName}' is not installed yet. Open Compute & Models to auto-provision '${modelName}', or switch to Procedural Field.`
-            );
+            throw new Error(`Model '${modelName}' not installed. Open Compute & Models to auto-provision.`);
         }
 
-        const promptInput = ctx.inputs.prompt && ctx.inputs.prompt.payload
-            ? (ctx.inputs.prompt.payload.text || String(ctx.inputs.prompt.payload))
-            : String(ctx.params.prompt || '');
+        const promptPayload = ctx.inputs.prompt && ctx.inputs.prompt.payload;
+        const promptText = promptPayload ? (promptPayload.text || String(promptPayload)) : String(ctx.params.prompt || '');
+        const negText = (promptPayload && promptPayload.negative) || String(ctx.params.negative || '');
+        const schedulerName = String(ctx.params.scheduler || 'lcm');
         const width = Math.max(128, Math.round((ctx.params.width || 512) / 64) * 64);
         const height = Math.max(128, Math.round((ctx.params.height || 512) / 64) * 64);
-        const steps = Math.max(1, Math.min(20, Math.round(ctx.params.steps || 4)));
+        const steps = Math.max(1, Math.min(30, Math.round(ctx.params.steps || 4)));
+        const cfg = Math.max(1.0, Number(ctx.params.cfg ?? 1.0));
         const seed = Math.floor(ctx.params.seed || 42) >>> 0;
+
+        const hasInitImage = Boolean(ctx.inputs.initImage && ctx.inputs.initImage.payload && ctx.inputs.initImage.payload.rgba);
+        const strength = hasInitImage ? Math.max(0.1, Math.min(1.0, Number(ctx.params.strength ?? 0.75))) : 1.0;
 
         const latH = height >> 3;
         const latW = width >> 3;
+        const HW = latH * latW;
 
-        ctx.emitProgress(0, steps + 2, `Loading ${modelName} weights...`);
+        ctx.emitProgress(0, steps + 2, `Loading ${modelName}...`);
         const bundle = loadSd15Weights(modelDir, ctx.deviceIndex, ctx.weightCache);
         ctx.checkCancelled();
 
-        ctx.emitProgress(1, steps + 2, 'Encoding prompt (CLIP-L)...');
-        const context = encodeClipPrompt(bundle, promptInput);
+        // Optional LoRA stack hot-patch on GPU (automatically restored in finally!)
+        const loraStack = (ctx.inputs.lora && ctx.inputs.lora.payload && Array.isArray(ctx.inputs.lora.payload.adapters))
+            ? ctx.inputs.lora.payload.adapters
+            : [];
+        const unetPatch = patchWeightBundleWithLoras(bundle.unet, 'unet', loraStack);
+        const clipPatch = patchWeightBundleWithLoras(bundle.clip, 'clip', loraStack);
 
-        // Initial Gaussian noise using exact PyTorch CPU MT19937 Box-Muller RNG
-        let latent = t.randnTorch(1, 4 * latH * latW, seed, 'fp32');
-        const timesteps = buildLcmTimesteps(steps, 50);
+        let context = null;
+        let uncondContext = null;
+        let latent = null;
 
         try {
+            ctx.emitProgress(1, steps + 2, 'Encoding prompt (CLIP-L)...');
+            context = encodeClipPrompt(bundle, promptText);
+            if (cfg > 1.01) {
+                uncondContext = encodeClipPrompt(bundle, negText);
+            }
+
+            const timesteps = buildTimesteps(schedulerName, steps, { strength });
+            const baseNoiseTen = t.randnTorch(1, 4 * HW, seed, 'fp32');
+            const baseNoiseHost = baseNoiseTen.download();
+            baseNoiseTen.dispose();
+
+            let cleanOrigLatent = null;
+            const maskLatent = hasInitImage ? downsampleMaskToLatent(ctx.inputs.mask, latW, latH) : null;
+
+            latent = t.createTensor(1, 4 * HW, 'fp32');
+            if (hasInitImage) {
+                ctx.emitProgress(1, steps + 2, 'Encoding guide image (VAE)...');
+                const src = ctx.inputs.initImage;
+                cleanOrigLatent = encodeSd15Vae(bundle.vae, src.payload.rgba, src.width || src.payload.width, src.height || src.payload.height, width, height);
+                const initNoisy = addNoiseToLatent(cleanOrigLatent, baseNoiseHost, timesteps[0], SD15_ALPHAS);
+                latent.upload(initNoisy);
+            } else {
+                latent.upload(baseNoiseHost);
+            }
+
+            let schedState = {};
             for (let s = 0; s < timesteps.length; s++) {
                 ctx.checkCancelled();
                 const ts = timesteps[s];
-                ctx.emitProgress(s + 1, steps + 2, `Denoising step ${s + 1}/${steps} (t=${ts})...`);
+                ctx.emitProgress(s + 1, steps + 2, `${schedulerName.toUpperCase()} step ${s + 1}/${timesteps.length} (t=${ts})`);
 
-                const eps = runSd15UnetStep(bundle, latent, ts, context, latH, latW);
-                const alphaProd = ALPHAS_CUMPROD[ts];
-                const sqrtAlpha = Math.sqrt(alphaProd);
-                const sqrtOneMinusAlpha = Math.sqrt(1.0 - alphaProd);
+                const epsCondTen = runSd15UnetStep(bundle, latent, ts, context, latH, latW);
+                let epsHost = epsCondTen.download();
+                epsCondTen.dispose();
 
-                // x0 prediction: (x_t - sqrt(1-a) * eps) / sqrt(a)
-                const latHost = latent.download();
-                const epsHost = eps.download();
-                eps.dispose();
-
-                const x0 = new Float32Array(latHost.length);
-                for (let i = 0; i < latHost.length; i++) {
-                    x0[i] = (latHost[i] - sqrtOneMinusAlpha * epsHost[i]) / sqrtAlpha;
+                if (cfg > 1.01 && uncondContext) {
+                    const epsUncondTen = runSd15UnetStep(bundle, latent, ts, uncondContext, latH, latW);
+                    const uncondHost = epsUncondTen.download();
+                    epsUncondTen.dispose();
+                    for (let i = 0; i < epsHost.length; i++) {
+                        epsHost[i] = uncondHost[i] + cfg * (epsHost[i] - uncondHost[i]);
+                    }
                 }
 
-                // Live step preview (<0.5 ms latent RGB projection)
-                const previewRgba = latent4ToPreviewRgba(x0, latH, latW);
+                const latHost = latent.download();
+                const stepRes = schedulerStep(schedulerName, latHost, epsHost, s, timesteps, {
+                    alphas: SD15_ALPHAS,
+                    state: schedState,
+                    noiseFn: (offset) => {
+                        const nt = t.randnTorch(1, 4 * HW, (seed + offset) >>> 0, 'fp32');
+                        const nh = nt.download();
+                        nt.dispose();
+                        return nh;
+                    },
+                });
+                schedState = stepRes.state;
+
                 ctx.emitPreview({
                     step: s + 1,
-                    totalSteps: steps,
+                    totalSteps: timesteps.length,
                     width: latW,
                     height: latH,
-                    rgba: previewRgba,
+                    rgba: latent4ToPreviewRgba(stepRes.x0Pred, latH, latW),
                 });
 
-                if (s < timesteps.length - 1) {
-                    const nextTs = timesteps[s + 1];
-                    const alphaNext = ALPHAS_CUMPROD[nextTs];
-                    const sqrtAlphaNext = Math.sqrt(alphaNext);
-                    const sqrtOneMinusNext = Math.sqrt(1.0 - alphaNext);
-                    const noiseT = t.randnTorch(1, 4 * latH * latW, (seed + s + 1) >>> 0, 'fp32');
-                    const noiseHost = noiseT.download();
-                    noiseT.dispose();
-                    const nextLat = new Float32Array(latHost.length);
-                    for (let i = 0; i < latHost.length; i++) {
-                        nextLat[i] = sqrtAlphaNext * x0[i] + sqrtOneMinusNext * noiseHost[i];
-                    }
-                    latent.upload(nextLat);
-                } else {
-                    latent.upload(x0);
+                let nextHost = stepRes.nextLatent;
+                if (maskLatent && cleanOrigLatent && s < timesteps.length - 1) {
+                    const nt = t.randnTorch(1, 4 * HW, (seed + 1000 + s) >>> 0, 'fp32');
+                    const nh = nt.download();
+                    nt.dispose();
+                    nextHost = blendInpaintLatent(nextHost, cleanOrigLatent, nh, maskLatent, timesteps[s + 1], 4, HW, SD15_ALPHAS);
                 }
+                latent.upload(nextHost);
             }
 
             ctx.checkCancelled();
             ctx.emitProgress(steps + 1, steps + 2, 'Decoding VAE...');
-            const rgbChw = decodeSd15Vae(bundle, latent, latH, latW);
+            const rgbChw = decodeSd15Vae(bundle.vae, latent, latH, latW, SD15_VAE_SCALE);
             const chwHost = rgbChw.download();
             rgbChw.dispose();
 
@@ -562,7 +630,13 @@ const SD15_LCM_BLUEPRINT = {
             ctx.emitProgress(steps + 2, steps + 2, 'Done');
 
             return {
-                image: createMediaValue('image', { width, height, rgba, tensor }, {
+                image: createMediaValue('image', {
+                    width,
+                    height,
+                    rgba,
+                    tensor,
+                    lorasApplied: unetPatch.appliedCount + clipPatch.appliedCount,
+                }, {
                     width,
                     height,
                     format: 'rgba32f',
@@ -575,7 +649,10 @@ const SD15_LCM_BLUEPRINT = {
                 }),
             };
         } finally {
+            unetPatch.restore();
+            clipPatch.restore();
             if (context && !context.disposed) context.dispose();
+            if (uncondContext && !uncondContext.disposed) uncondContext.dispose();
         }
     },
 };
@@ -583,5 +660,7 @@ const SD15_LCM_BLUEPRINT = {
 module.exports = {
     SD15_LCM_BLUEPRINT,
     loadSd15Weights,
-    buildLcmTimesteps,
+    decodeSd15Vae,
+    encodeSd15Vae,
+    SD15_VAE_SCALE,
 };

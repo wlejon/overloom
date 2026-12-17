@@ -1,6 +1,6 @@
-// Overloom Studio — Synchronized Hierarchical Flow Lens (Patchbay).
-// Displays the exact same live FlowGraph with modality-colored wires, hardware placement badges,
-// node dragging, port wiring, and glass-box inspection of .bk GPU shaders / internals.
+// Overloom Studio — Upgraded Hierarchical Flow Lens (Patchbay).
+// Supports infinite pan/zoom, Fit View, click-to-disconnect curved wires, live node execution
+// status halos (running/cached/timing), hardware placement badges, and Glass Box inspection.
 
 'use strict';
 
@@ -13,19 +13,30 @@ class FlowView {
         this.graph = null;
         this.blueprints = new Map();
         this.routePlan = {};
+        this.nodeStatuses = new Map(); // nodeId -> { state: 'running'|'done'|'cached'|'error', ms }
         this.selectedNodeId = null;
-        this.pendingSource = null; // { nodeId, portName }
+        this.pendingSource = null;
         this.dragging = null;
+        this.panning = null;
+        this.panX = 16;
+        this.panY = 16;
+        this.zoom = 1.0;
 
         this.root.innerHTML = `
             <div class="flow-toolbar">
                 <div style="display:flex;align-items:center;gap:6px">
-                    <select id="flow-add-select" class="template-select" style="width:190px"></select>
-                    <button class="btn btn-sm" id="flow-add-btn">+ Add Instrument</button>
-                    <button class="btn btn-sm" id="flow-del-btn">Delete Selected</button>
+                    <select id="flow-add-select" class="template-select" style="width:205px"></select>
+                    <button class="btn btn-sm" id="flow-add-btn">+ Add</button>
+                    <button class="btn btn-sm" id="flow-del-btn">Delete</button>
+                    <div class="zoom-group">
+                        <button class="btn btn-sm" id="flow-zoom-out" title="Zoom Out">−</button>
+                        <span id="flow-zoom-label" style="font-family:var(--mono);font-size:11px;color:var(--ink-dim);min-width:38px;text-align:center">100%</span>
+                        <button class="btn btn-sm" id="flow-zoom-in" title="Zoom In">+</button>
+                        <button class="btn btn-sm" id="flow-fit" title="Fit Flow to View">Fit</button>
+                    </div>
                 </div>
                 <span style="font-family:var(--mono);font-size:11px;color:var(--ink-muted)" id="flow-hint">
-                    Click output port → input port to wire · Double-click node for Glass Box
+                    Drag background to pan · Click wire to unplug · Double-click node for Glass Box
                 </span>
             </div>
             <div class="flow-canvas-wrap" id="flow-wrap">
@@ -39,6 +50,7 @@ class FlowView {
         this.wiresSvg = this.root.querySelector('#flow-wires');
         this.nodesLayer = this.root.querySelector('#flow-nodes');
         this.hintEl = this.root.querySelector('#flow-hint');
+        this.zoomLabel = this.root.querySelector('#flow-zoom-label');
 
         this.root.querySelector('#flow-add-btn').addEventListener('click', () => {
             const bpId = this.addSelect.value;
@@ -49,6 +61,20 @@ class FlowView {
                 this.callbacks.onDeleteNode(this.selectedNodeId);
             }
         });
+        this.root.querySelector('#flow-zoom-in').addEventListener('click', () => this.setZoom(this.zoom * 1.15));
+        this.root.querySelector('#flow-zoom-out').addEventListener('click', () => this.setZoom(this.zoom / 1.15));
+        this.root.querySelector('#flow-fit').addEventListener('click', () => this.fitToView());
+
+        this.wrapEl.addEventListener('mousedown', (e) => {
+            if (e.target === this.wrapEl || e.target === this.wiresSvg || e.target === this.nodesLayer) {
+                this.panning = { startX: e.clientX, startY: e.clientY, origPanX: this.panX, origPanY: this.panY };
+            }
+        });
+        this.wrapEl.addEventListener('wheel', (e) => {
+            e.preventDefault();
+            const factor = e.deltaY < 0 ? 1.09 : 0.92;
+            this.setZoom(this.zoom * factor);
+        }, { passive: false });
 
         window.addEventListener('mousemove', (e) => this._onMouseMove(e));
         window.addEventListener('mouseup', () => this._onMouseUp());
@@ -66,10 +92,64 @@ class FlowView {
         }
     }
 
+    setZoom(z) {
+        this.zoom = Math.max(0.45, Math.min(1.8, Number(z) || 1.0));
+        this.zoomLabel.textContent = `${Math.round(this.zoom * 100)}%`;
+        this._applyTransform();
+        this.redrawWires();
+    }
+
+    fitToView() {
+        if (!this.graph || this.graph.nodes.size === 0) return;
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (const n of this.graph.nodes.values()) {
+            if (n.x < minX) minX = n.x;
+            if (n.y < minY) minY = n.y;
+            if (n.x + 225 > maxX) maxX = n.x + 225;
+            if (n.y + 135 > maxY) maxY = n.y + 135;
+        }
+        const rect = this.wrapEl.getBoundingClientRect();
+        const pad = 36;
+        const bw = Math.max(100, maxX - minX);
+        const bh = Math.max(100, maxY - minY);
+        const zx = (rect.width - pad * 2) / bw;
+        const zy = (rect.height - pad * 2) / bh;
+        this.zoom = Math.max(0.45, Math.min(1.15, Math.min(zx, zy)));
+        this.panX = Math.round(pad - minX * this.zoom);
+        this.panY = Math.round(pad - minY * this.zoom);
+        this.zoomLabel.textContent = `${Math.round(this.zoom * 100)}%`;
+        this._applyTransform();
+        this.redrawWires();
+    }
+
+    _applyTransform() {
+        this.nodesLayer.style.transform = `translate(${this.panX}px, ${this.panY}px) scale(${this.zoom})`;
+    }
+
+    setNodeStatus(nodeId, statusObj) {
+        this.nodeStatuses.set(nodeId, statusObj);
+        const el = this.nodesLayer.querySelector(`.flow-node[data-node-id="${nodeId}"]`);
+        if (!el) return;
+        el.classList.toggle('running', statusObj.state === 'running');
+        el.classList.toggle('cached', statusObj.state === 'cached');
+        const badge = el.querySelector('.node-status-tag');
+        if (badge) {
+            if (statusObj.state === 'running') { badge.textContent = 'RUN'; badge.style.color = '#f59e0b'; }
+            else if (statusObj.state === 'cached') { badge.textContent = 'CACHE'; badge.style.color = '#38bdf8'; }
+            else if (statusObj.state === 'done') { badge.textContent = `${statusObj.ms || 0}ms`; badge.style.color = '#34d399'; }
+            else { badge.textContent = ''; }
+        }
+    }
+
+    clearStatuses() {
+        this.nodeStatuses.clear();
+    }
+
     render(graph, selectedNodeId = null, routePlan = {}) {
         this.graph = graph;
         this.selectedNodeId = selectedNodeId;
         this.routePlan = routePlan || {};
+        this._applyTransform();
         this.nodesLayer.innerHTML = '';
 
         for (const node of graph.nodes.values()) {
@@ -84,9 +164,13 @@ class FlowView {
             const routeText = route
                 ? `${route.nodeId}:dev${route.deviceIndex}${route.warmHit ? ' ★' : ''}`
                 : (node.placement && node.placement.mode === 'pin' ? `pin:${node.placement.nodeId}` : 'auto');
+            const st = this.nodeStatuses.get(node.id);
 
             const el = document.createElement('div');
-            el.className = 'flow-node' + (node.id === selectedNodeId ? ' selected' : '');
+            el.className = 'flow-node'
+                + (node.id === selectedNodeId ? ' selected' : '')
+                + (st && st.state === 'running' ? ' running' : '')
+                + (st && st.state === 'cached' ? ' cached' : '');
             el.dataset.nodeId = node.id;
             el.style.left = `${node.x}px`;
             el.style.top = `${node.y}px`;
@@ -113,9 +197,16 @@ class FlowView {
                 if (this.callbacks.onGlassBox) this.callbacks.onGlassBox(node.id);
             });
 
+            const statusStr = st
+                ? (st.state === 'running' ? 'RUN' : (st.state === 'cached' ? 'CACHE' : `${st.ms || 0}ms`))
+                : '';
+            const statusCol = st
+                ? (st.state === 'running' ? '#f59e0b' : (st.state === 'cached' ? '#38bdf8' : '#34d399'))
+                : 'var(--ink-muted)';
+
             const routeBar = document.createElement('div');
             routeBar.className = 'flow-node-route';
-            routeBar.innerHTML = `<span>${escapeHtml(node.blueprint)}</span><span>${escapeHtml(routeText)}</span>`;
+            routeBar.innerHTML = `<span>${escapeHtml(routeText)}</span><span class="node-status-tag" style="color:${statusCol}">${statusStr}</span>`;
 
             const ports = document.createElement('div');
             ports.className = 'flow-ports';
@@ -168,7 +259,7 @@ class FlowView {
 
     _onClickOutputPort(nodeId, portName) {
         this.pendingSource = { nodeId, portName };
-        this.hintEl.textContent = `Wiring from ${nodeId}.${portName} — click a compatible input port...`;
+        this.hintEl.textContent = `Wiring ${nodeId}.${portName} — click a compatible input port...`;
         this.render(this.graph, this.selectedNodeId, this.routePlan);
     }
 
@@ -176,18 +267,23 @@ class FlowView {
         if (!this.pendingSource) return;
         const src = this.pendingSource;
         this.pendingSource = null;
-        this.hintEl.textContent = 'Click output port → input port to wire · Double-click node for Glass Box';
-        if (this.callbacks.onWire) {
-            this.callbacks.onWire(src.nodeId, src.portName, nodeId, portName);
-        }
+        this.hintEl.textContent = 'Drag background to pan · Click wire to unplug · Double-click node for Glass Box';
+        if (this.callbacks.onWire) this.callbacks.onWire(src.nodeId, src.portName, nodeId, portName);
     }
 
     _onMouseMove(e) {
+        if (this.panning) {
+            this.panX = Math.round(this.panning.origPanX + (e.clientX - this.panning.startX));
+            this.panY = Math.round(this.panning.origPanY + (e.clientY - this.panning.startY));
+            this._applyTransform();
+            this.redrawWires();
+            return;
+        }
         if (!this.dragging || !this.graph) return;
         const node = this.graph.getNode(this.dragging.nodeId);
         if (!node) return;
-        node.x = Math.max(8, Math.round(this.dragging.origX + (e.clientX - this.dragging.startX)));
-        node.y = Math.max(8, Math.round(this.dragging.origY + (e.clientY - this.dragging.startY)));
+        node.x = Math.round(this.dragging.origX + (e.clientX - this.dragging.startX) / this.zoom);
+        node.y = Math.round(this.dragging.origY + (e.clientY - this.dragging.startY) / this.zoom);
         const el = this.nodesLayer.querySelector(`.flow-node[data-node-id="${node.id}"]`);
         if (el) {
             el.style.left = `${node.x}px`;
@@ -198,6 +294,7 @@ class FlowView {
 
     _onMouseUp() {
         this.dragging = null;
+        this.panning = null;
     }
 
     redrawWires() {
@@ -220,17 +317,25 @@ class FlowView {
             const y1 = fr.top - wrapRect.top + fr.height * 0.5;
             const x2 = tr.left - wrapRect.left + tr.width * 0.5;
             const y2 = tr.top - wrapRect.top + tr.height * 0.5;
-            const dx = Math.max(48, Math.abs(x2 - x1) * 0.45);
+            const dx = Math.max(42, Math.abs(x2 - x1) * 0.45);
+            const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
 
             const srcNode = this.graph.getNode(edge.fromNode);
             const bp = srcNode ? this.blueprints.get(srcNode.blueprint) : null;
             const pDesc = bp && (bp.outputs || []).find((p) => p.name === edge.fromPort);
             const color = getModalityInfo(pDesc ? pDesc.modality : 'data').color;
 
-            svgHtml += `<path d="M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}" fill="none" stroke="${color}" stroke-width="2" stroke-opacity="0.82"/>`;
+            svgHtml += `<path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-opacity="0.85"/>`;
+            svgHtml += `<path class="wire-hit" data-edge-id="${edge.id}" d="${d}" fill="none" stroke="transparent" stroke-width="12" style="pointer-events:stroke;cursor:pointer"/>`;
         }
 
         this.wiresSvg.innerHTML = svgHtml;
+        this.wiresSvg.querySelectorAll('.wire-hit').forEach((p) => {
+            p.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (this.callbacks.onUnwire) this.callbacks.onUnwire(p.dataset.edgeId);
+            });
+        });
     }
 }
 

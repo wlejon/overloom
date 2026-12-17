@@ -374,6 +374,12 @@ class OverloomApp {
         const krea = kreas.find((m) => /turbo/i.test(m.id)) || kreas[0] || null;
         const best = id === 'edit-image' ? 'qwen-image-2.1' : ['voice-blend', 'voice-direction'].includes(id) ? null : krea ? krea.id : this._pickBestModel(mod);
         const graph = createStarterFlow(id, best);
+        // A template sets what it means to; every other setting starts at its step's default,
+        // as a step added by hand does (app_commands.js), so the prompt dock and flow cards show it.
+        for (const node of graph.nodes.values()) {
+            const bp = this.hub.blueprints.get(node.blueprint);
+            for (const p of (bp && bp.params) || []) if (node.params[p.key] === undefined && p.default !== undefined) node.params[p.key] = p.default;
+        }
         this._syncBestAvailableModels(graph);
         return {
             id,

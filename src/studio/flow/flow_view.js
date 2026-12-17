@@ -83,13 +83,35 @@ class FlowView {
     setBlueprints(list) {
         this.blueprints.clear();
         this.addSelect.innerHTML = '';
+        // Grouped by category, in the order the categories first appear.
+        const groups = new Map();
         for (const bp of list) {
             this.blueprints.set(bp.id, bp);
+            const cat = bp.category || 'Other';
+            if (!groups.has(cat)) {
+                const g = document.createElement('optgroup');
+                g.label = cat;
+                groups.set(cat, g);
+                this.addSelect.appendChild(g);
+            }
             const opt = document.createElement('option');
             opt.value = bp.id;
-            opt.textContent = `${bp.category} — ${bp.title}`;
-            this.addSelect.appendChild(opt);
+            opt.textContent = bp.title;
+            groups.get(cat).appendChild(opt);
         }
+        this._pickedFor = null;
+    }
+
+    // The step picker starts on the workspace's own kind of step (a music step in a
+    // music flow), once per graph; the person's own pick stays after that.
+    _pickFor(graph) {
+        if (this._pickedFor === graph) return;
+        this._pickedFor = graph;
+        const primary = graph.stage && graph.nodes.get(graph.stage.primaryNodeId);
+        const bp = primary && this.blueprints.get(primary.blueprint);
+        if (!bp) return;
+        const same = [...this.blueprints.values()].find((b) => b.category === bp.category && b.kind !== 'session') || bp;
+        this.addSelect.value = same.id;
     }
 
     setZoom(z) {
@@ -149,6 +171,7 @@ class FlowView {
         this.graph = graph;
         this.selectedNodeId = selectedNodeId;
         this.routePlan = routePlan || {};
+        this._pickFor(graph);
         this._applyTransform();
         this.nodesLayer.innerHTML = '';
 

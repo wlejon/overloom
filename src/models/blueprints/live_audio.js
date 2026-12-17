@@ -30,9 +30,13 @@ class ChunkQueue {
 
 function capture(api, startOpts, rateOf) {
     const q = new ChunkQueue();
-    api.start(Object.assign({ samples: true, onChunk: (c) => q.push(c.samples) }, startOpts));
+    // onError: the capture ended, or (the microphone) none could be opened.
+    let failed = null;
+    api.start(Object.assign({ samples: true, onChunk: (c) => q.push(c.samples), onError: (e) => { failed = e; } }, startOpts));
+    if (failed) { try { api.stop(); } catch (_) {} throw failed; }
     return {
         tick() {
+            if (failed) throw failed;
             // The engine drains captures once a frame; draining here too keeps a tick's
             // sound from waiting for the next frame (bro.mic.drain drains bro.loopback too).
             if (bro.mic && bro.mic.drain) bro.mic.drain();

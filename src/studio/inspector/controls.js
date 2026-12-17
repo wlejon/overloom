@@ -302,7 +302,9 @@ function seedControl(wrap, node, pDesc, label, hint, val, ctx) {
 }
 
 function modelControl(wrap, node, pDesc, label, hint, val, ctx) {
-    const installed = ctx.installedModels(pDesc.modalityFilter || null);
+    // familyFilter narrows by family (speech recognition is 'asr', whose modality is data).
+    const installed = ctx.installedModels(pDesc.modalityFilter || null)
+        .filter((m) => !pDesc.familyFilter || m.family === pDesc.familyFilter);
     // One entry per model id; list every machine that has it.
     const byId = new Map();
     for (const m of installed) {

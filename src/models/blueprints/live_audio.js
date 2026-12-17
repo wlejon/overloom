@@ -178,7 +178,64 @@ const SPEAKERS_BLUEPRINT = {
     },
 };
 
+// A sound file played as if it were arriving live: something to work a live flow
+// against without a microphone (a talk, a song, a recorded take).
+const RECORDING_BLUEPRINT = {
+    id: 'live.recording',
+    version: '1',
+    title: 'Recording',
+    category: 'Live',
+    kind: 'stream',
+    modality: 'audio',
+    description: 'A sound file, played in real time as a live source.',
+    inputs: [],
+    outputs: [{ name: 'audio', label: 'Sound', modality: 'audio', stream: true }],
+    params: [
+        { key: 'path', label: 'File', type: 'text', default: '', hint: 'A .wav, .flac, .mp3 or .ogg on this machine.' },
+        { key: 'loop', label: 'Loop', type: 'boolean', default: true },
+    ],
+    open({ params }) {
+        const file = String(params.path || '').trim();
+        if (!file) throw new Error('Choose a sound file in Recording\'s settings.');
+        if (typeof AudioContext === 'undefined') throw new Error('This machine cannot read sound files here.');
+        const d = new AudioContext().decodeAudioFile(file);
+        if (!d || !d.numFrames) throw new Error(`Could not read the sound file '${file}'.`);
+        // Mono: the channels averaged.
+        const n = d.numFrames, ch = d.channels || 1;
+        const mono = new Float32Array(n);
+        for (let i = 0; i < n; i++) {
+            let s = 0;
+            for (let c = 0; c < ch; c++) s += d.samples[i * ch + c];
+            mono[i] = s / ch;
+        }
+        const rate = d.sampleRate;
+        let at = 0, last = 0;
+        return {
+            tick({ params: p, now }) {
+                if (!last) { last = now; return null; }
+                let want = Math.round((now - last) * rate / 1000);
+                last = now;
+                if (want <= 0) return null;
+                const out = new Float32Array(want);
+                let o = 0;
+                while (o < want) {
+                    if (at >= n) {
+                        if (p.loop === false) break;
+                        at = 0;
+                    }
+                    const m = Math.min(want - o, n - at);
+                    out.set(mono.subarray(at, at + m), o);
+                    o += m;
+                    at += m;
+                }
+                return o ? { audio: audioValue(o < want ? out.subarray(0, o) : out, rate) } : null;
+            },
+        };
+    },
+};
+
 module.exports = {
+    RECORDING_BLUEPRINT,
     MIC_BLUEPRINT,
     COMPUTER_AUDIO_BLUEPRINT,
     AUDIO_FX_LIVE_BLUEPRINT,

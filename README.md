@@ -126,7 +126,9 @@ Some steps pass a **vector** rather than media: a point in a model's own space, 
 
 **Live steps** work on sound and pictures as they arrive. A flow with one streams when you press **Run**, until **Stop**, and the Stage shows the step chosen for it, live, with its frame rate and how long a tick takes:
 - **Microphone**; **Computer Audio**: what the computer plays, all of it, one app (the apps playing sound now are listed), or everything but one app; **Camera**; **Screen**: a display, sized for the flow; **App Window**: one app's window, even with others over it (chosen from the windows open now; it keeps its window by the app when the title changes).
-- **Live Sound Effect** (gain, tone, echo) and **Speakers** for sound; **Live Look** (exposure, contrast, saturation, and edges, posterize, invert or heat) for pictures.
+- **Recording**: a sound file played in real time, as if it were arriving live.
+- **Live Sound Effect** (gain, tone, echo), **Mix Sound** (two sounds as one, each brought to 48 kHz and kept in time) and **Speakers** for sound; **Live Look** (exposure, contrast, saturation, and edges, posterize, invert or heat), **Words on Picture** (words drawn over a picture, wrapped to two lines) and **Picture in Picture** (one picture over another, placed and sized) for pictures.
+- **Live Captions**: what is being said in live sound, as words, by a speech recognition model (Parakeet) on the GPU. It hears the last few seconds again every fraction of a second, clears in silence, and keeps its model loaded across restarts. Its words can go to the Stage or to Words on Picture.
 - A picture stays on the GPU from capture to the Stage.
 - A live step's settings apply on its next tick. Steps that are not live, wired into live ones, are made again when edited. Rewiring restarts the stream.
 - If a step fails (no camera, a locked screen), the stream stops and says why.

@@ -8,7 +8,7 @@ const { probeLocalHardware } = require('./hardware.js');
 const { ModelStore } = require('./store.js');
 const { FlowExecutor } = require('./executor.js');
 const { createDefaultRegistry } = require('../models/registry.js');
-const { base64ToBytes, bytesToBase64 } = require('./remote_server.js');
+const { base64ToBytes, bytesToBase64, serializeMediaForWire } = require('./remote_server.js');
 const { FlowGraph } = require('../ir/graph.js');
 
 function decodeRemoteMedia(mediaValue) {
@@ -402,12 +402,18 @@ class FabricHub {
         const probe = await this.local.call('probe');
         this._ingestProbe('local', probe);
         const scan = await this.local.call('scanModels');
-        this.catalogs.set('local', scan.catalog || []);
+        this._ingestCatalog('local', scan.catalog || []);
         return {
             nodes: this.router.listNodes(),
             blueprints: Array.from(this.blueprints.values()),
             catalog: this.catalogs.get('local'),
         };
+    }
+
+    _ingestCatalog(nodeId, catalog) {
+        const list = Array.isArray(catalog) ? catalog : [];
+        this.catalogs.set(nodeId, list);
+        this.router.setInstalledModels(nodeId, list.filter((m) => m && m.installed).map((m) => m.id));
     }
 
     _ingestProbe(nodeId, probe) {
@@ -449,7 +455,7 @@ class FabricHub {
         const auth = await peer.connect();
         this.remotes.set(peer.nodeId, peer);
         this._ingestProbe(peer.nodeId, auth);
-        if (Array.isArray(auth.catalog)) this.catalogs.set(peer.nodeId, auth.catalog);
+        if (Array.isArray(auth.catalog)) this._ingestCatalog(peer.nodeId, auth.catalog);
         this._emit({ type: 'peer:connected', nodeId: peer.nodeId, hardware: auth.hardware });
         return auth;
     }
@@ -471,7 +477,7 @@ class FabricHub {
 
     async scanModels(nodeId = 'local') {
         const res = await this.getTransport(nodeId).call('scanModels');
-        this.catalogs.set(nodeId, res.catalog || []);
+        this._ingestCatalog(nodeId, res.catalog || []);
         return res;
     }
 
@@ -481,7 +487,7 @@ class FabricHub {
             hfToken: opts.hfToken,
             force: Boolean(opts.force),
         });
-        if (Array.isArray(res.catalog)) this.catalogs.set(nodeId, res.catalog);
+        if (Array.isArray(res.catalog)) this._ingestCatalog(nodeId, res.catalog);
         return res;
     }
 
@@ -535,10 +541,25 @@ class FabricHub {
 
         for (const nid of order) {
             const target = routePlan[nid].nodeId;
+            const isRemoteTarget = target !== 'local';
             const extInputs = {};
             for (const e of graph.incomingEdges(nid)) {
                 if (e.loop) continue;
-                if (mergedResults[e.fromNode]) extInputs[e.fromNode] = mergedResults[e.fromNode];
+                const srcMap = mergedResults[e.fromNode];
+                if (!srcMap) continue;
+                extInputs[e.fromNode] = {};
+                for (const [pname, mv] of Object.entries(srcMap)) {
+                    if (isRemoteTarget) {
+                        extInputs[e.fromNode][pname] = serializeMediaForWire(mv);
+                    } else if (mv && mv.payload && mv.payload.tensor) {
+                        // Keep Main's GpuTensor alive for Stage presentation; pass RGBA/metadata to Worker.
+                        const pCopy = Object.assign({}, mv.payload);
+                        delete pCopy.tensor;
+                        extInputs[e.fromNode][pname] = Object.assign({}, mv, { payload: pCopy });
+                    } else {
+                        extInputs[e.fromNode][pname] = mv;
+                    }
+                }
             }
             const res = await this.getTransport(target).call('runFlow', {
                 graph: graph.toSnapshotJSON(),

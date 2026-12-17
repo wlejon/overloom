@@ -114,12 +114,21 @@ class HardwareRouter {
         this.nodes = new Map(); // nodeId -> HardwareNode + { residentKeys: Set<string>, activeJobs: number }
     }
 
-    upsertNode(hwNode, residentKeys = []) {
+    upsertNode(hwNode, residentKeys = [], installedModels = null) {
         const prev = this.nodes.get(hwNode.id);
+        const inst = installedModels !== null
+            ? new Set(installedModels)
+            : (prev && prev.installedModels ? prev.installedModels : new Set());
         this.nodes.set(hwNode.id, Object.assign({}, hwNode, {
             residentKeys: new Set(residentKeys),
+            installedModels: inst,
             activeJobs: prev ? prev.activeJobs : 0,
         }));
+    }
+
+    setInstalledModels(nodeId, modelIds = []) {
+        const node = this.nodes.get(nodeId);
+        if (node) node.installedModels = new Set(modelIds);
     }
 
     removeNode(nodeId) {
@@ -172,6 +181,7 @@ class HardwareRouter {
         const reqModelKey = (irNode.params && irNode.params.model) ? String(irNode.params.model) : '';
         const estBytes = (blueprint && blueprint.estimatedVramBytes) || 0;
         const upstreamNodeIds = Array.isArray(ctx.upstreamNodeIds) ? ctx.upstreamNodeIds : [];
+        const anyNodeHasModel = Boolean(reqModelKey && online.some((n) => n.installedModels && n.installedModels.has(reqModelKey)));
 
         let best = null;
         for (const node of online) {
@@ -188,6 +198,15 @@ class HardwareRouter {
                     score += 1000;
                     warmHit = true;
                     reasons.push('warm-weights');
+                }
+                if (anyNodeHasModel) {
+                    if (node.installedModels && node.installedModels.has(reqModelKey)) {
+                        score += 800;
+                        reasons.push('model-installed');
+                    } else {
+                        score -= 600;
+                        reasons.push('model-missing');
+                    }
                 }
                 if (upstreamNodeIds.includes(node.id)) {
                     score += 250;
@@ -210,9 +229,9 @@ class HardwareRouter {
                     } else if (headroom > 0) {
                         score += Math.min(120, Math.floor(headroom / (1024 * 1024 * 1024)) * 4);
                     }
-                    // Prefer offloading heavy AI to remote server when user explicitly set global preferRemote
+                    // Prefer offloading heavy AI to remote server when user enabled preferRemoteForModels
                     if (ctx.preferRemoteForModels && node.kind === 'remote') {
-                        score += 220;
+                        score += 500;
                         reasons.push('remote-offload');
                     }
                 } else if (node.kind === 'local') {

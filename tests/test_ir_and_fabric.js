@@ -67,6 +67,22 @@ async function main() {
             { kind: 'deterministic', preferLocal: true }
         );
         assert(rDet.nodeId === 'local', `deterministic op should stay local, got ${rDet.nodeId}`);
+
+        // Installed-model auto-routing: remote Vulkan node has model installed while local CUDA does not -> auto-routes remote!
+        const router2 = new HardwareRouter();
+        router2.upsertNode({
+            id: 'local', label: 'WinCUDA', kind: 'local', status: 'online', backend: 'cuda',
+            devices: [{ index: 0, backend: 'cuda', currentBytes: 0, budgetBytes: 12e9 }],
+        }, [], []);
+        router2.upsertNode({
+            id: 'halo', label: 'Halo', kind: 'remote', status: 'online', backend: 'vulkan',
+            devices: [{ index: 0, backend: 'vulkan', currentBytes: 0, budgetBytes: 71e9 }],
+        }, [], ['lcm-dreamshaper', 'pixart-sigma']);
+        const rInstalled = router2.routeNode(
+            { id: 'synth_1', params: { model: 'lcm-dreamshaper' }, placement: { mode: 'auto' } },
+            { kind: 'model', estimatedVramBytes: 3.4e9 }
+        );
+        assert(rInstalled.nodeId === 'halo', `expected auto-route to node with installed model 'halo', got ${rInstalled.nodeId}`);
     }
     console.log('[ok] HardwareRouter placement & warm-weight affinity');
 

@@ -47,7 +47,7 @@ async function main() {
     const wsPort = srv.address().port;
     const wsUrl = `ws://127.0.0.1:${wsPort}`;
 
-    const hub = new FabricHub({ useWorker: false });
+    const hub = new FabricHub({ useWorker: true, workerScript: 'worker.js' });
     try {
         await hub.init();
 

@@ -70,6 +70,9 @@ class ComputeDrawer {
         this.backdrop.querySelector('#prefer-remote-toggle').addEventListener('change', (e) => {
             if (this.callbacks.onPreferRemote) this.callbacks.onPreferRemote(e.target.checked);
         });
+        this.backdrop.querySelector('#provision-target-node').addEventListener('change', () => {
+            if (this._lastHub) this.render(this._lastHub);
+        });
     }
 
     open() { this.backdrop.classList.add('open'); }
@@ -90,6 +93,9 @@ class ComputeDrawer {
     }
 
     render(hub) {
+        this._lastHub = hub;
+        const prefToggle = this.backdrop.querySelector('#prefer-remote-toggle');
+        if (prefToggle) prefToggle.checked = Boolean(hub.preferRemoteForModels);
         const nodes = hub.router.listNodes();
         const nodesEl = this.backdrop.querySelector('#hw-nodes-list');
         const targetSel = this.backdrop.querySelector('#provision-target-node');

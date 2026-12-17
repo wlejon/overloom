@@ -191,6 +191,70 @@ async function listChecks() {
     assert(await text() === 'hello/1 | there/7 | friends/1' && said === 5, `editing line c runs it alone, b keeps its take (${said})`);
     g.getNode('lines').params = { text: 'new\nhello\nthere\nfriends', ids: 'd,a,b,c' };
     assert(await text() === 'new/1 | hello/1 | there/7 | friends/1' && said === 6, `a line inserted first runs alone, the rest keep theirs (${said})`);
+    await castChecks();
+}
+
+// A cast reads a script with the list steps (models/blueprints/lists.js): the speakers pick
+// each line's voice from the collected voices; a stand-in voice step "speaks" a line as a
+// tone of its voice's pitch, as long as the line has words.
+async function castChecks() {
+    const { createVector, vectorValues, createMediaValue } = require('../src/ir/types.js');
+    const { BlueprintRegistry } = require('../src/models/registry.js');
+    const { FlowExecutor } = require('../src/fabric/executor.js');
+    const L = require('../src/models/blueprints/lists.js');
+    const reg = new BlueprintRegistry();
+    for (const bp of [L.SCRIPT_BLUEPRINT, L.COLLECT_BLUEPRINT, L.PICK_BLUEPRINT, L.JOIN_AUDIO_BLUEPRINT]) reg.register(bp);
+    let spoken = [];
+    reg.register({
+        id: 'test.voice', version: '1', title: 'Voice', kind: 'deterministic', modality: 'vector', inputs: [],
+        outputs: [{ name: 'voice', modality: 'vector' }], params: [{ key: 'hz', type: 'number', default: 100 }],
+        async run(ctx) { return { voice: createVector('test', [ctx.params.hz]) }; },
+    });
+    reg.register({
+        id: 'test.speak', version: '1', title: 'Speak', kind: 'model', modality: 'audio',
+        inputs: [{ name: 'script', modality: 'text' }, { name: 'voice', modality: 'vector' }],
+        outputs: [{ name: 'audio', modality: 'audio' }], params: [{ key: 'seed', type: 'number', default: 1 }],
+        async run(ctx) {
+            const hz = vectorValues(ctx.inputs.voice)[0];
+            const words = ctx.inputs.script.payload.text.split(' ').length;
+            spoken.push(`${hz}:${ctx.inputs.script.payload.text}:${ctx.params.seed}`);
+            return { audio: createMediaValue('audio', { sampleRate: 100, samples: new Float32Array(words * 10).fill(hz / 1000) }) };
+        },
+    });
+    const ex = new FlowExecutor({ registry: reg, store: null, weightCache: null });
+    const g = new FlowGraph({ name: 'cast' });
+    g.addNode({ id: 'script', blueprint: 'list.script', params: { rows: [
+        { id: 'r1', speaker: 'Mara', line: 'Did you hear that?' },
+        { id: 'r2', speaker: 'Ode', line: 'Only the wind.' },
+        { id: 'r3', speaker: 'mara ', line: 'It knocked twice.' },
+        { id: 'r4', speaker: 'Ode', line: '  ' },
+    ] } });
+    g.addNode({ id: 'mara', blueprint: 'test.voice', params: { hz: 300 } });
+    g.addNode({ id: 'ode', blueprint: 'test.voice', params: { hz: 120 } });
+    g.addNode({ id: 'cast', blueprint: 'list.collect', params: { names: 'Mara, Ode' } });
+    g.addNode({ id: 'pick', blueprint: 'list.pick', params: {} });
+    g.addNode({ id: 'speak', blueprint: 'test.speak', params: { seed: 1 } });
+    g.addNode({ id: 'join', blueprint: 'audio.join', params: { gap: 0.1 } });
+    const wire = (a, ap, b, bp) => g.addEdge({ fromNode: a, fromPort: ap, toNode: b, toPort: bp });
+    wire('mara', 'voice', 'cast', 'a');
+    wire('ode', 'voice', 'cast', 'b');
+    wire('cast', 'list', 'pick', 'from');
+    wire('script', 'speakers', 'pick', 'name');
+    wire('script', 'lines', 'speak', 'script');
+    wire('pick', 'item', 'speak', 'voice');
+    wire('speak', 'audio', 'join', 'parts');
+    const join = async () => (await ex.execute(g)).results.get('join').audio.payload;
+    let a = await join();
+    assert(spoken.join('|') === '300:Did you hear that?:1|120:Only the wind.:1|300:It knocked twice.:1', `each line in its speaker's voice, the blank row left out (${spoken.join('|')})`);
+    assert(a.samples.length === 40 + 10 + 30 + 10 + 30 && a.starts.join() === '0,0.5,0.9', `joined end to end with pauses (${a.samples.length}, ${a.starts})`);
+    spoken = [];
+    g.getNode('speak').itemParams = { r2: { seed: 9 } };
+    await join();
+    assert(spoken.join('|') === '120:Only the wind.:9', `retaking Ode's line speaks it alone (${spoken.join('|')})`);
+    spoken = [];
+    g.getNode('ode').params.hz = 150;
+    await join();
+    assert(spoken.join('|') === '150:Only the wind.:9', `recasting Ode speaks Ode's lines alone, keeping the retake (${spoken.join('|')})`);
 }
 
 // Song Radio's sheets (models/blueprints/vocalise.js songSheet) and its step's shape.

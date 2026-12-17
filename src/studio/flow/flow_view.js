@@ -190,7 +190,8 @@ class FlowView {
                 ? `Ran on ${nameOf(route.nodeId)}${route.warmHit ? ' · warm' : ''}`
                 : (node.placement && node.placement.mode === 'pin' ? `Pinned to ${nameOf(node.placement.nodeId)}` : '');
             // What the step holds, so steps of one kind tell apart (four "Corner style"s).
-            const whatText = stepSummary(node, bp);
+            const wired = new Set(graph.incomingEdges(node.id).map((e) => e.toPort));
+            const whatText = stepSummary(node, bp, wired);
             const st = this.nodeStatuses.get(node.id);
 
             const el = document.createElement('div');
@@ -369,10 +370,12 @@ class FlowView {
 }
 
 /** A step's gist in a line: its first text set (a style, a prompt, a script), else its model. */
-function stepSummary(node, bp) {
+// The step's first text setting, unless a wire into the input of that name stands in for it.
+function stepSummary(node, bp, wired = new Set()) {
     const params = node.params || {};
     for (const p of bp.params || []) {
         if (p.type !== 'textarea' && p.type !== 'text') continue;
+        if (wired.has(p.key)) continue;
         const v = params[p.key];
         if (typeof v === 'string' && v.trim()) return v.trim().replace(/\s+/g, ' ');
     }

@@ -115,6 +115,17 @@ Some steps pass a **vector** rather than media: a point in a model's own space, 
 - Wiring or unwiring a step that feeds a playing live step steers it, as an edit does.
 - **Mint Direction** turns two examples into the direction from one to the other (B − A). It keeps the raw length, makes it length 1, or makes it as long as the examples. Add it to another vector with **Weighted Sum** to move that one the same way. Given a name, it is kept on the machine that ran it, in `<models>/.vectors/<name>.json`, and **Saved Vector** brings it back in any flow.
 
+**Lists** let one step make many things, each kept on its own:
+- A list wired into an input that takes one item runs that step once per item. Its output is a list too, with the same items.
+- Each item is cached on its own, so editing, adding or retaking one item runs that item alone.
+- **Script** is a table of lines and who says them. A row keeps its identity while others are edited, added or removed.
+- **Collect** gathers values wired into it under names (a cast: each speaker's voice under the speaker's name). **Pick** takes the item under a name. Given a script's speakers, it picks each line's voice.
+- **Join Audio** lays sounds end to end with a pause between them.
+- When the step feeding the Stage ran once per item, the Stage lists its items under the result: what each was made from (a speaker and a line), ▶ to hear it alone, **Retake** to make it again with a new seed, and ‹ › to go back to an earlier take of it.
+- For example, a cast reading a script: the Script's lines go to the speech step's text, its speakers go to Pick (from a Collect of Designed Voices) and on to the speech step's Voice, and the speech goes to Join Audio.
+
+A setting named like an input is that input's value while nothing is wired there. Once something is wired, the inspector says where the value comes from, and the prompt dock leaves it out.
+
 **Meters** measure what another step made, so Variations can chart it:
 - **Voice Match**: how alike two voices are, as the cosine of their speaker x-vectors (1 is the same voice). It compares the speech with a clip of the voice or with a voice vector, and needs a Qwen3-TTS Base checkpoint.
 - **Sounds Like (CLAP)**: how close audio is to a description. It reports either the raw similarity, or its share against the descriptions it should not be.

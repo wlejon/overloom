@@ -41,6 +41,7 @@ class Inspector {
             peekControls: (model) => this.app.peekModelControls(model),
             rerender: () => this.render(),
             upstreamLabel: (node, port) => this.app.upstreamLabel(node, port),
+            wiredFrom: (node, port) => this.app.wiredFrom(node, port),
             nodeOutput: (node, port) => this.app.upstreamValue(node, port),
             journey: (node, key) => this.app.journeyFor(node, key),
             foldState: this.foldState,

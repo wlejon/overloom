@@ -43,7 +43,9 @@ function canConnectPorts(outPort, inPort) {
         ? inPort.accepts
         : [inPort.modality || 'data'];
 
-    const modalityMatch = inTypes.includes('*') || inTypes.includes(outType) ||
+    // An output of any modality ('*': a list's item picked by name) wires anywhere; the step
+    // that takes it checks what arrives.
+    const modalityMatch = outType === '*' || inTypes.includes('*') || inTypes.includes(outType) ||
         (outType === 'mask' && inTypes.includes('image')) ||
         (outType === 'scene3d' && inTypes.includes('image') && inPort.acceptsDepthRender === true);
 

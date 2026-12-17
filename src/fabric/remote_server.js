@@ -65,7 +65,9 @@ function serializeMediaForWire(mediaValue) {
     const p = mediaValue.payload;
     if (!p || typeof p !== 'object') return out;
 
-    if (mediaValue.modality === 'image' || mediaValue.modality === 'mask') {
+    if (mediaValue.modality === 'list' && Array.isArray(p.items)) {
+        out.payload = Object.assign({}, p, { items: p.items.map(serializeMediaForWire) });
+    } else if (mediaValue.modality === 'image' || mediaValue.modality === 'mask') {
         const w = mediaValue.width || p.width || 0;
         const h = mediaValue.height || p.height || 0;
         const png = encodeImagePayloadToPng(p, w, h);

@@ -59,6 +59,9 @@ class FlowGraph {
             // Per-item settings when the step runs once per item of a list (item key -> params
             // merged over `params`): an item's own seed is how one line is retaken.
             itemParams: clonePlain(spec.itemParams || {}),
+            // The seeds each item has had (item key -> [seed]): its takes, to step back to.
+            // Not part of the step's key; only the seed in use is.
+            itemTakes: clonePlain(spec.itemTakes || {}),
             placement: clonePlain(spec.placement || { mode: 'auto', nodeId: null, deviceIndex: null }),
             disabled: Boolean(spec.disabled),
             // Glass-box hierarchical internals: optional subflow JSON or inline .bk / JS code.

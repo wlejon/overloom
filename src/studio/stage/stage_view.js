@@ -12,6 +12,7 @@ const { GpuViewport } = require('../gpu_viewport.js');
 const { drawRgbaTo2DCanvas } = require('../gpu_viewport.js');
 const { SplatViewer } = require('./splat_viewer.js');
 const { AudioDeck } = require('./audio_deck.js');
+const { ItemsPanel } = require('./items_panel.js');
 const { LiveDeck } = require('./live_deck.js');
 const { ImageTools } = require('./image_tools.js');
 const { TakesStrip } = require('./takes_strip.js');
@@ -99,6 +100,10 @@ class StageView {
         this.splat = new SplatViewer(this.sceneCanvas, { onAutoSpinChange: () => this._renderToolbar() });
         this.audioView = q('#audio-view');
         this.audioDeck = new AudioDeck(this.audioView);
+        this.itemsPanel = new ItemsPanel(this.audioView, {
+            onRetake: (nodeId, key) => this._cb('onRetakeItem', nodeId, key),
+            onStepTake: (nodeId, key, dir) => this._cb('onStepItemTake', nodeId, key, dir),
+        });
         this.liveView = q('#live-view');
         this.liveDeck = new LiveDeck(this.liveView, {
             onPlay: () => this._cb('onLivePlay'),

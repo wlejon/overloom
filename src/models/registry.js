@@ -50,6 +50,7 @@ const {
 const { MINT_BLUEPRINT, SAVED_BLUEPRINT } = require('./blueprints/mint.js');
 const { YUE2_ENDLESS_BLUEPRINT, MUSIC_TAGS_BLUEPRINT } = require('./blueprints/live_music.js');
 const { YUE2_SONGS_BLUEPRINT } = require('./blueprints/song_radio.js');
+const { SCRIPT_BLUEPRINT, COLLECT_BLUEPRINT, PICK_BLUEPRINT, JOIN_AUDIO_BLUEPRINT } = require('./blueprints/lists.js');
 
 class BlueprintRegistry {
     constructor() {
@@ -130,7 +131,11 @@ function createDefaultRegistry() {
        .register(IMAGE_METER_BLUEPRINT)
        .register(CLIP_BLUEPRINT)
        .register(MINT_BLUEPRINT)
-       .register(SAVED_BLUEPRINT);
+       .register(SAVED_BLUEPRINT)
+       .register(SCRIPT_BLUEPRINT)
+       .register(COLLECT_BLUEPRINT)
+       .register(PICK_BLUEPRINT)
+       .register(JOIN_AUDIO_BLUEPRINT);
     return reg;
 }
 

@@ -28,6 +28,10 @@ function packMediaForWorkerTransfer(mediaValue, transferList, isTransient = fals
     if (!mediaValue || typeof mediaValue !== 'object') return mediaValue;
     const out = Object.assign({}, mediaValue);
     const p = mediaValue.payload;
+    if (mediaValue.modality === 'list' && p && Array.isArray(p.items)) {
+        out.payload = Object.assign({}, p, { items: p.items.map((v) => packMediaForWorkerTransfer(v, transferList, isTransient)) });
+        return out;
+    }
     if (p && typeof p === 'object') {
         const pCopy = Object.assign({}, p);
         if (p.tensor && !p.tensor.disposed) {

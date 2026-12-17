@@ -146,11 +146,30 @@
     position: absolute;
     inset: 0;
     display: none;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
+    gap: 18px;
     padding: 32px;
+    overflow-y: auto;
 }
 .audio-view.visible { display: flex; }
+/* The items a step made one by one (stage/items_panel.js): a script's lines. */
+.items-panel { width: min(1100px, 100%); display: flex; flex-direction: column; gap: 4px; }
+.items-head { font-size: 12px; color: var(--ink-dim); margin-bottom: 4px; }
+.item-row {
+    display: flex; align-items: center; gap: 10px; padding: 6px 10px;
+    border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-card);
+}
+.item-row.playing { border-color: var(--accent); }
+.item-row.busy { opacity: 0.6; }
+.item-play { background: none; border: none; color: var(--ink); cursor: pointer; font-size: 13px; width: 18px; padding: 0; }
+.item-play:disabled { color: var(--ink-dim); cursor: default; }
+.item-tag { font-size: 12px; font-weight: 600; color: var(--accent); min-width: 64px; }
+.item-text { flex: 1; min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item-takes { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--ink-dim); font-variant-numeric: tabular-nums; }
+.item-step { background: none; border: none; color: var(--ink); cursor: pointer; padding: 0 3px; }
+.item-step:disabled { color: var(--ink-dim); opacity: 0.4; cursor: default; }
 
 /* The live deck (stage/live_deck.js). */
 .live-view {
@@ -203,6 +222,14 @@
 .pad-widget { display: block; width: 100%; aspect-ratio: 1 / 1; border-radius: var(--radius-sm); cursor: crosshair; }
 .pad-widget.large { max-width: 380px; }
 .pad-widget.drawing { cursor: cell; box-shadow: 0 0 0 1px var(--accent); }
+.control-from { font-size: 12px; color: var(--ink-dim); padding: 6px 8px; border: 1px dashed var(--border); border-radius: var(--radius-sm); }
+.table-widget { display: flex; flex-direction: column; gap: 4px; }
+.table-head, .table-row { display: grid; gap: 4px; align-items: center; }
+.table-head { font-size: 11px; color: var(--ink-dim); }
+.table-row input { min-width: 0; }
+.table-del { background: none; border: none; color: var(--ink-dim); cursor: pointer; font-size: 14px; padding: 0; }
+.table-del:hover { color: var(--accent); }
+.table-add { align-self: flex-start; }
 .journey-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; color: var(--ink-dim); }
 .journey-bar select { width: auto; }
 .journey-bar .btn.active { border-color: var(--accent); color: var(--accent); }

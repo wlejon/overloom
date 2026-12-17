@@ -95,6 +95,16 @@ const live = {
         return String(p.text || p.style || p.label || from.title || from.blueprint);
     },
 
+    /** The step and output wired into `port` of `node` ("Script · Lines"), or null. */
+    wiredFrom(node, port) {
+        const e = this.graph.incomingEdges(node.id).find((x) => x.toPort === port);
+        const from = e ? this.graph.getNode(e.fromNode) : null;
+        if (!from) return null;
+        const bp = this.hub.blueprints.get(from.blueprint);
+        const out = bp && (bp.outputs || []).find((p) => p.name === e.fromPort);
+        return `${from.title || from.blueprint} · ${out ? (out.label || out.name) : e.fromPort}`;
+    },
+
     /**
      * The value wired into `port` of `node`, made by running only the steps that make it
      * (where the flow routes them; a step's memo makes a repeat free). Kept per graph

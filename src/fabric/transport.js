@@ -27,7 +27,9 @@ function decodeRemoteMedia(mediaValue) {
     const p = mediaValue.payload;
     if (!p || typeof p !== 'object') return out;
 
-    if (p.pngBase64 && typeof bro !== 'undefined' && bro.image && typeof bro.image.decodeOriented === 'function') {
+    if (mediaValue.modality === 'list' && Array.isArray(p.items)) {
+        out.payload = Object.assign({}, p, { items: p.items.map(decodeRemoteMedia) });
+    } else if (p.pngBase64 && typeof bro !== 'undefined' && bro.image && typeof bro.image.decodeOriented === 'function') {
         const pngBytes = base64ToBytes(p.pngBase64);
         const decoded = bro.image.decodeOriented(pngBytes);
         const rgba = decoded.pixels || decoded.data || decoded;

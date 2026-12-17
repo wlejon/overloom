@@ -7,6 +7,7 @@
 //   rerender()                                  draw the inspector again
 //   foldState                                   Map of which control folds are open
 //   upstreamLabel(node, port) -> string|null     what is wired into a port, named (null: nothing)
+//   wiredFrom(node, port) -> string|null         the step and output wired into a port ("Script · Lines")
 //   nodeOutput(node, port) -> Promise<value|null> the value wired into a port (runs the step making it)
 //   journey(node, key) -> JourneyRunner          the pad's journey runner (live/journey.js), one per pad
 // `opts.large` asks for the Stage's large form of a widget (a published view).
@@ -19,6 +20,7 @@ const { modelControlsControl } = require('./model_controls.js');
 const { PadWidget } = require('../widgets/pad_widget.js');
 const { formatClock } = require('../live/journey.js');
 const { MapWidget } = require('../widgets/map_widget.js');
+const { TableWidget } = require('../widgets/table_widget.js');
 
 function labelRow(label, extra = '') {
     return `<div class="control-label"><span>${escapeHtml(label)}</span>${extra}</div>`;
@@ -53,11 +55,26 @@ function buildControl(node, pDesc, opts, ctx) {
     wrap.className = 'control-group';
     wrap.dataset.param = `${node.id}.${pDesc.key}`;
 
+    // A setting named like an input is that input's value while nothing is wired there.
+    const from = ctx.wiredFrom && pDesc.type !== 'model' ? ctx.wiredFrom(node, pDesc.key) : null;
+    if (from) {
+        wrap.innerHTML = `${labelRow(label)}<div class="control-from">From ${escapeHtml(from)}</div>`;
+        return wrap;
+    }
     if (opts.role === 'source') return sourceControl(wrap, node, pDesc, label, hint, val, ctx);
     if (pDesc.type === 'model') return modelControl(wrap, node, pDesc, label, hint, val, ctx);
     if (pDesc.type === 'controls') return modelControlsControl(wrap, node, opts.label ? Object.assign({}, pDesc, { label }) : pDesc, ctx);
     if (pDesc.type === 'pad') return padControl(wrap, node, pDesc, label, hint, val, ctx, opts);
     if (pDesc.type === 'map') return mapControl(wrap, node, pDesc, label, hint, val, ctx, opts);
+    if (pDesc.type === 'table') {
+        wrap.innerHTML = `${labelRow(label)}<div class="table-host"></div>${hintHtml(hint)}`;
+        new TableWidget(wrap.querySelector('.table-host'), {
+            columns: pDesc.columns,
+            rows: val,
+            onChange: (rows, { coalesce }) => ctx.edit(node, pDesc.key, rows, { coalesce }),
+        });
+        return wrap;
+    }
     if (pDesc.key === 'seed') return seedControl(wrap, node, pDesc, label, hint, val, ctx);
 
     const isNumeric = pDesc.type === 'range' ||

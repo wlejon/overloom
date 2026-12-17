@@ -110,6 +110,8 @@ const commands = {
             this.graph.addEdge({ fromNode, fromPort, toNode, toPort }, this.hub.blueprints);
             this.live.edited(this.graph, this.graph.getNode(toNode));
             this._renderFlow();
+            this._bindPromptDock();
+            this.inspector.render();
         } catch (err) {
             this.toast(err.message, { kind: 'bad' });
         }
@@ -121,6 +123,8 @@ const commands = {
         if (this.graph.removeEdge(edgeId)) {
             if (edge) this.live.edited(this.graph, this.graph.getNode(edge.toNode));
             this._renderFlow();
+            this._bindPromptDock();
+            this.inspector.render();
             this.toast('Wire removed', { action: { label: 'Undo', run: () => this.undo() } });
         }
     },

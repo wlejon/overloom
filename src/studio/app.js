@@ -19,6 +19,7 @@ const { ConnectionManager } = require('./connections.js');
 const { RunController } = require('./run_controller.js');
 const { LiveController } = require('./live/live_controller.js');
 const { installLive } = require('./app_live.js');
+const { installItems } = require('./app_items.js');
 const { Toasts } = require('./toasts.js');
 const { WORKSPACES, getWorkspace, workspaceReadiness, WorkspaceLauncher } = require('./workspaces.js');
 const { captureOutput, primaryValue, upstreamImage } = require('./outputs.js');
@@ -143,6 +144,8 @@ class OverloomApp {
             onLiveKeep: (seconds) => this.keepClip(seconds),
             onLiveKeepSong: () => this.keepSong(),
             onLiveAct: (action, args) => this.live.act(action, args),
+            onRetakeItem: (nodeId, key) => this.retakeItem(nodeId, key),
+            onStepItemTake: (nodeId, key, dir) => this.stepItemTake(nodeId, key, dir),
         });
         this.live = new LiveController({
             hub: this.hub,
@@ -432,7 +435,8 @@ class OverloomApp {
     }
 
     _bindPromptDock() {
-        const item = this.graph.promoted.find((p) => p.role === 'prompt');
+        // A prompt whose step takes that value from a wire is not the prompt any more.
+        const item = this.graph.promoted.find((p) => p.role === 'prompt' && !this.wiredFrom({ id: p.nodeId }, p.key));
         const node = item ? this.graph.getNode(item.nodeId) : null;
         this.stageView.bindPrompt(node ? { node, key: item.key, label: item.label } : null);
     }
@@ -705,6 +709,7 @@ class OverloomApp {
             const a = out.audio;
             const meta = `${((a.sampleRate || 24000) / 1000).toFixed(1)} kHz · ${Number(a.durationSec || 0).toFixed(1)} s`;
             this.stageView.presentAudio(a, { meta, chips: [ms, out.where] });
+            this._renderItems();
             return;
         }
         if (out.kind === 'scene3d') {
@@ -877,6 +882,7 @@ function hostOf(url) {
 
 installCommands(OverloomApp, { WORKSPACES });
 installLive(OverloomApp);
+installItems(OverloomApp);
 
 window.addEventListener('DOMContentLoaded', () => {
     const app = new OverloomApp();

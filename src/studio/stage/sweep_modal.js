@@ -1,17 +1,27 @@
-// Overloom Studio — Variations: runs a few versions of the flow side by side (seeds, prompt
-// strength or exposure), ranks them by the Visual Critic score when there is one, and puts
-// the chosen one on the Stage.
+// Overloom Studio — Variations: runs the flow once per value of one setting (the seed,
+// or any number in the flow over a range), shows what each made side by side (a
+// picture, or audio to play), charts every measure in the flow (meter steps, the
+// Visual Critic) against the value, and puts the chosen one on the Stage.
 
 'use strict';
 
 const { drawRgbaTo2DCanvas } = require('../gpu_viewport.js');
+const { StudioAudioPlayer } = require('../audio_player.js');
+
+const SERIES = ['#f59e0b', '#38bdf8', '#a3e635', '#f472b6'];
 
 class SweepModal {
+    /**
+     * @param {HTMLElement} rootEl
+     * @param {{onRunSweep, onPromote, blueprintOf?: (node) => Object}} callbacks
+     */
     constructor(rootEl, callbacks = {}) {
         this.root = rootEl;
         this.callbacks = callbacks;
         this.running = false;
         this.lastSweep = null;
+        this.graph = null;
+        this.player = new StudioAudioPlayer();
 
         this.root.innerHTML = `
             <div class="modal-card sweep-modal">
@@ -21,124 +31,184 @@ class SweepModal {
                 </div>
                 <div class="sweep-controls">
                     <span class="muted">Vary</span>
-                    <select id="sweep-mode">
-                        <option value="seeds">the seed, 4 times</option>
-                        <option value="seeds6">the seed, 6 times</option>
-                        <option value="guidance">prompt strength (2.5 to 7.5)</option>
-                        <option value="exposure">exposure (−0.4 to +0.5)</option>
+                    <select id="sweep-target"></select>
+                    <span class="sweep-range">
+                        from <input type="number" id="sweep-from" step="any">
+                        to <input type="number" id="sweep-to" step="any">
+                    </span>
+                    <select id="sweep-count">
+                        <option value="4">4 times</option>
+                        <option value="6">6 times</option>
+                        <option value="8">8 times</option>
+                        <option value="12">12 times</option>
                     </select>
                     <button class="btn btn-primary btn-sm" id="sweep-run-btn">Make variations</button>
                     <span class="critic-row" id="sweep-status" style="margin-left:auto"></span>
                 </div>
+                <div class="sweep-chart-wrap" id="sweep-chart-wrap"><canvas class="sweep-chart" id="sweep-chart"></canvas><div class="sweep-legend" id="sweep-legend"></div></div>
                 <div class="sweep-grid" id="sweep-grid">
-                    <div class="sweep-empty">Make a few versions side by side, then pick the one to keep.</div>
+                    <div class="sweep-empty">Make a few versions side by side, then pick the one to keep. Add a meter step to the flow to chart how each one measures.</div>
                 </div>
             </div>
         `;
 
-        this.modeSel = this.root.querySelector('#sweep-mode');
-        this.runBtn = this.root.querySelector('#sweep-run-btn');
-        this.statusEl = this.root.querySelector('#sweep-status');
-        this.gridEl = this.root.querySelector('#sweep-grid');
+        const q = (s) => this.root.querySelector(s);
+        this.targetSel = q('#sweep-target');
+        this.fromIn = q('#sweep-from');
+        this.toIn = q('#sweep-to');
+        this.rangeEl = q('.sweep-range');
+        this.countSel = q('#sweep-count');
+        this.runBtn = q('#sweep-run-btn');
+        this.statusEl = q('#sweep-status');
+        this.gridEl = q('#sweep-grid');
+        this.chartWrap = q('#sweep-chart-wrap');
+        this.chart = q('#sweep-chart');
+        this.legend = q('#sweep-legend');
+        this.chartWrap.style.display = 'none';
 
-        this.root.addEventListener('click', (e) => {
-            if (e.target === this.root) this.close();
-        });
-        this.root.querySelector('#sweep-close').addEventListener('click', () => this.close());
+        this.root.addEventListener('click', (e) => { if (e.target === this.root) this.close(); });
+        q('#sweep-close').addEventListener('click', () => this.close());
         this.runBtn.addEventListener('click', () => this._triggerSweep());
+        this.targetSel.addEventListener('change', () => this._targetChanged());
     }
 
-    /** Opens the modal; `graph` limits the modes to the steps this workspace has. */
+    /** Opens the modal over `graph`: what can be varied is its seeds and numbers. */
     open(graph = null) {
         if (graph) {
-            const has = (id) => Boolean(graph.getNode(id));
-            for (const opt of this.modeSel.options) {
-                opt.disabled = (opt.value === 'guidance' && !has('gen_1')) || (opt.value === 'exposure' && !has('grade_1'));
-            }
-            if (this.modeSel.selectedOptions[0] && this.modeSel.selectedOptions[0].disabled) this.modeSel.value = 'seeds';
+            this.graph = graph;
+            this._fillTargets(graph);
         }
         this.root.classList.add('open');
     }
 
     isOpen() { return this.root.classList.contains('open'); }
-    close() { this.root.classList.remove('open'); }
-
+    close() { this.player.stop(); this.root.classList.remove('open'); }
     setStatus(msg) { this.statusEl.textContent = msg; }
 
+    /** The settings a sweep can vary: the seed, then every number of every step. */
+    targets(graph) {
+        const out = [{ id: 'seed', label: 'the seed' }];
+        for (const node of graph.nodes.values()) {
+            const bp = this.callbacks.blueprintOf ? this.callbacks.blueprintOf(node) : null;
+            if (!bp || !Array.isArray(bp.params)) continue;
+            const title = (node.title && node.title !== node.blueprint ? node.title : bp.title) || node.id;
+            for (const p of bp.params) {
+                if (p.type !== 'range' && p.type !== 'number') continue;
+                if (p.key === 'seed') continue;
+                const cur = Number(node.params && node.params[p.key] != null ? node.params[p.key] : p.default);
+                let from = Number.isFinite(p.min) ? p.min : cur - Math.abs(cur) * 0.5;
+                let to = Number.isFinite(p.max) ? p.max : cur + Math.abs(cur) * 0.5 + (cur === 0 ? 1 : 0);
+                out.push({ id: `${node.id}::${p.key}`, nodeId: node.id, key: p.key, label: `${title} · ${p.label || p.key}`, from, to, step: p.step || 0 });
+            }
+        }
+        return out;
+    }
+
+    _fillTargets(graph) {
+        const prev = this.targetSel.value;
+        this._targets = this.targets(graph);
+        this.targetSel.innerHTML = this._targets.map((t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.label)}</option>`).join('');
+        if (this._targets.some((t) => t.id === prev)) this.targetSel.value = prev;
+        this._targetChanged();
+    }
+
+    _targetChanged() {
+        const t = (this._targets || []).find((x) => x.id === this.targetSel.value);
+        const numeric = t && t.id !== 'seed';
+        this.rangeEl.style.display = numeric ? '' : 'none';
+        if (numeric) { this.fromIn.value = String(t.from); this.toIn.value = String(t.to); }
+    }
+
+    /** Picks what to vary: `id` 'seed' or 'nodeId::key', over [from, to], `count` times. */
+    setTarget(id, { from, to, count } = {}) {
+        this.targetSel.value = id;
+        this._targetChanged();
+        if (from != null) this.fromIn.value = String(from);
+        if (to != null) this.toIn.value = String(to);
+        if (count != null) this.countSel.value = String(count);
+    }
+
+    _buildSpec() {
+        const t = (this._targets || []).find((x) => x.id === this.targetSel.value);
+        const count = parseInt(this.countSel.value, 10) || 4;
+        if (!t || t.id === 'seed') return { mode: 'seeds', count };
+        return { mode: 'range', targetNodeId: t.nodeId, paramKey: t.key, from: parseFloat(this.fromIn.value), to: parseFloat(this.toIn.value), step: t.step, count };
+    }
+
     async _triggerSweep() {
-        if (this.running || !this.callbacks.onRunSweep) return;
+        if (this.running || !this.callbacks.onRunSweep) return null;
         this.running = true;
         this.runBtn.disabled = true;
+        this.player.stop();
         this.gridEl.innerHTML = '';
-        const mode = this.modeSel.value;
+        this.chartWrap.style.display = 'none';
         this.setStatus('Making variations…');
         try {
-            const spec = this._buildSpec(mode);
-            const result = await this.callbacks.onRunSweep(spec, (cand, done, total) => {
+            const result = await this.callbacks.onRunSweep(this._buildSpec(), (cand, done, total) => {
                 this.setStatus(`${done} of ${total} done`);
             });
             this.lastSweep = result;
             this.renderCandidates(result);
             this.setStatus(`${result.candidates.length} variations in ${(result.totalElapsedMs / 1000).toFixed(1)} s`);
+            return result;
         } catch (err) {
             this.setStatus(`Failed: ${err.message}`);
+            return null;
         } finally {
             this.running = false;
             this.runBtn.disabled = false;
         }
     }
 
-    _buildSpec(mode) {
-        if (mode === 'seeds6') return { mode: 'seeds', count: 6 };
-        if (mode === 'guidance') {
-            return {
-                mode: 'values',
-                targetNodeId: 'gen_1',
-                paramKey: 'guidance',
-                values: [2.5, 4.0, 5.5, 7.5],
-            };
-        }
-        if (mode === 'exposure') {
-            return {
-                mode: 'values',
-                targetNodeId: 'grade_1',
-                paramKey: 'exposure',
-                values: [-0.4, -0.1, 0.2, 0.5],
-            };
-        }
-        return { mode: 'seeds', count: 4 };
+    /** Every measure's name across the candidates, in first-seen order. */
+    _measureNames(cands) {
+        const names = [];
+        for (const c of cands) for (const m of c.measures || []) if (!names.includes(m.label)) names.push(m.label);
+        return names;
     }
 
     renderCandidates(result) {
         this.gridEl.innerHTML = '';
-        if (!result || !Array.isArray(result.candidates) || result.candidates.length === 0) {
-            this.gridEl.innerHTML = '<div class="sweep-empty">No candidates produced.</div>';
+        const cands = result && (result.inOrder || result.candidates);
+        if (!cands || cands.length === 0) {
+            this.gridEl.innerHTML = '<div class="sweep-empty">No variations were made.</div>';
             return;
         }
-        result.candidates.forEach((cand, rank) => {
+        const names = this._measureNames(cands);
+        const best = result.winner && result.winner.score != null ? result.winner : null;
+        if (result.mode === 'range' && names.length) this._drawChart(cands, names.slice(0, SERIES.length), best);
+
+        for (const cand of cands) {
             const card = document.createElement('div');
-            card.className = 'sweep-card' + (rank === 0 && cand.score != null ? ' winner' : '');
-
-            const cv = document.createElement('canvas');
-            cv.className = 'sweep-canvas';
-            cv.width = cand.width || 256;
-            cv.height = cand.height || 256;
-            if (cand.rgba && cand.width && cand.height) {
-                drawRgbaTo2DCanvas(cv, cand.rgba, cand.width, cand.height);
+            card.className = 'sweep-card' + (cand === best ? ' winner' : '');
+            const prod = cand.product;
+            if (prod && prod.kind === 'audio') {
+                const row = document.createElement('div');
+                row.className = 'sweep-audio';
+                row.innerHTML = `<button class="btn btn-sm" data-play>Play</button><span>${(prod.samples.length / prod.sampleRate).toFixed(1)} s</span>`;
+                row.querySelector('[data-play]').addEventListener('click', () => this.player.play(prod.samples, prod.sampleRate));
+                card.appendChild(row);
+            } else {
+                const cv = document.createElement('canvas');
+                cv.className = 'sweep-canvas';
+                cv.width = cand.width || 256;
+                cv.height = cand.height || 256;
+                if (cand.rgba && cand.width && cand.height) drawRgbaTo2DCanvas(cv, cand.rgba, cand.width, cand.height);
+                card.appendChild(cv);
             }
-
-            const scored = cand.score != null;
-            const badge = scored
-                ? `<span class="badge ${rank === 0 ? 'warn' : ''}">${rank === 0 ? 'Best · ' : ''}${(cand.score * 100).toFixed(0)}%</span>`
-                : '';
-
+            const ms = (cand.measures || []).map((m) => {
+                const i = names.indexOf(m.label);
+                const dot = i >= 0 && i < SERIES.length && result.mode === 'range' ? `<i style="background:${SERIES[i]}"></i>` : '';
+                return `<span class="sweep-measure">${dot}${escapeHtml(m.label)} <b>${fmt(m.value)}${escapeHtml(m.unit || '')}</b></span>`;
+            }).join('');
             const footer = document.createElement('div');
             footer.className = 'sweep-card-foot';
             footer.innerHTML = `
                 <div class="mod-card-head">
-                    <span>${escapeHtml(String(cand.label).replace('=', ' '))}</span>
-                    ${badge}
+                    <span>${escapeHtml(labelOf(cand))}</span>
+                    ${cand === best ? '<span class="badge warn">Best</span>' : ''}
                 </div>
+                ${ms ? `<div class="sweep-measures">${ms}</div>` : ''}
                 <div class="critic-row">
                     <span>${(cand.elapsedMs / 1000).toFixed(1)} s</span>
                     <button class="btn btn-sm btn-primary" data-promote>Use this one</button>
@@ -148,12 +218,77 @@ class SweepModal {
                 if (this.callbacks.onPromote) this.callbacks.onPromote(cand);
                 this.close();
             });
-
-            card.appendChild(cv);
             card.appendChild(footer);
             this.gridEl.appendChild(card);
-        });
+        }
     }
+
+    /** Each measure against the value, on its own scale (its range in the legend). */
+    _drawChart(cands, names, best) {
+        this.chartWrap.style.display = '';
+        const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+        const W = Math.max(320, (this.chartWrap.clientWidth || 820) - 32), H = 170; // inside the wrap's 16 px padding
+        this.chart.width = Math.round(W * dpr);
+        this.chart.height = Math.round(H * dpr);
+        this.chart.style.width = `${W}px`;
+        this.chart.style.height = `${H}px`;
+        const g = this.chart.getContext('2d');
+        g.setTransform(dpr, 0, 0, dpr, 0, 0);
+        g.clearRect(0, 0, W, H);
+        const xs = cands.map((c) => Number(c.value));
+        const x0 = Math.min(...xs), x1 = Math.max(...xs);
+        const L = 44, R = 14, T = 12, B = 24;
+        const px = (v) => L + (x1 > x0 ? (v - x0) / (x1 - x0) : 0.5) * (W - L - R);
+        g.strokeStyle = '#252a36';
+        g.lineWidth = 1;
+        g.font = '11px sans-serif';
+        g.fillStyle = '#a3abbe';
+        for (const c of cands) {
+            const x = Math.round(px(Number(c.value))) + 0.5;
+            g.beginPath(); g.moveTo(x, T); g.lineTo(x, H - B); g.stroke();
+        }
+        g.textAlign = 'center';
+        const ticks = cands.length <= 8 ? cands : [cands[0], cands[Math.floor(cands.length / 2)], cands[cands.length - 1]];
+        for (const c of ticks) g.fillText(fmt(Number(c.value)), px(Number(c.value)), H - 7);
+        if (best) {
+            g.strokeStyle = 'rgba(245,158,11,0.45)';
+            g.setLineDash([3, 3]);
+            const x = Math.round(px(Number(best.value))) + 0.5;
+            g.beginPath(); g.moveTo(x, T); g.lineTo(x, H - B); g.stroke();
+            g.setLineDash([]);
+        }
+        const legend = [];
+        names.forEach((name, i) => {
+            const pts = cands.map((c) => {
+                const m = (c.measures || []).find((mm) => mm.label === name);
+                return m ? [Number(c.value), m.value] : null;
+            }).filter(Boolean);
+            if (!pts.length) return;
+            const lo = Math.min(...pts.map((p) => p[1])), hi = Math.max(...pts.map((p) => p[1]));
+            const py = (v) => H - B - (hi > lo ? (v - lo) / (hi - lo) : 0.5) * (H - T - B);
+            g.strokeStyle = SERIES[i];
+            g.fillStyle = SERIES[i];
+            g.lineWidth = 2;
+            g.beginPath();
+            pts.forEach(([x, y], k) => { if (k) g.lineTo(px(x), py(y)); else g.moveTo(px(x), py(y)); });
+            g.stroke();
+            for (const [x, y] of pts) { g.beginPath(); g.arc(px(x), py(y), 3, 0, Math.PI * 2); g.fill(); }
+            legend.push(`<span><i style="background:${SERIES[i]}"></i>${escapeHtml(name)} <span class="muted">${fmt(lo)} – ${fmt(hi)}</span></span>`);
+        });
+        this.legend.innerHTML = legend.join('');
+    }
+}
+
+function labelOf(cand) {
+    if (cand.paramKey === 'seed') return `seed ${cand.value}`;
+    return `${cand.paramKey} ${fmt(Number(cand.value))}`;
+}
+
+function fmt(v) {
+    if (!Number.isFinite(v)) return String(v);
+    const a = Math.abs(v);
+    if (a !== 0 && (a < 0.01 || a >= 1e5)) return v.toExponential(2);
+    return String(Number(v.toFixed(a < 1 ? 3 : 2)));
 }
 
 function escapeHtml(s) {

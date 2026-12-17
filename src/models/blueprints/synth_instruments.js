@@ -838,4 +838,5 @@ module.exports = {
     CLIP_SEQUENCE_BLUEPRINT,
     AUDIO_SYNTH_BLUEPRINT,
     VISUAL_CRITIC_BLUEPRINT,
+    ensureRgbaHost,
 };

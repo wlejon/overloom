@@ -88,6 +88,7 @@ const VOICE_BLUEPRINT = {
     category: 'Vectors',
     kind: 'deterministic',
     modality: 'vector',
+    modelFilter: 'audio',
     description: 'A voice from the Qwen3-TTS voice map: a real speaker or a blend of them, with emotion and masculine/feminine.',
     inputs: [],
     outputs: [{ name: 'voice', label: 'Voice', modality: 'vector', space: XVECTOR_SPACE }],

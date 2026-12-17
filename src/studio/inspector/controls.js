@@ -53,7 +53,7 @@ function buildControl(node, pDesc, opts, ctx) {
 
     if (opts.role === 'source') return sourceControl(wrap, node, pDesc, label, hint, val, ctx);
     if (pDesc.type === 'model') return modelControl(wrap, node, pDesc, label, hint, val, ctx);
-    if (pDesc.type === 'controls') return modelControlsControl(wrap, node, pDesc, ctx);
+    if (pDesc.type === 'controls') return modelControlsControl(wrap, node, opts.label ? Object.assign({}, pDesc, { label }) : pDesc, ctx);
     if (pDesc.type === 'pad') return padControl(wrap, node, pDesc, label, hint, val, ctx, opts);
     if (pDesc.type === 'map') return mapControl(wrap, node, pDesc, label, hint, val, ctx, opts);
     if (pDesc.key === 'seed') return seedControl(wrap, node, pDesc, label, hint, val, ctx);

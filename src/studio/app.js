@@ -154,6 +154,7 @@ class OverloomApp {
         this.sweepModal = new SweepModal(q('#sweep-backdrop'), {
             onRunSweep: (spec, onCandidate) => runBranchSweep(this.hub, this.graph, Object.assign({}, spec, { onCandidate })),
             onPromote: (cand) => this._promoteSweepCandidate(cand),
+            blueprintOf: (node) => this.hub.blueprints.get(node.blueprint) || null,
         });
         this.cmdPalette = new CommandPalette(q('#cmd-backdrop'));
         this.launcher = new WorkspaceLauncher(q('#launcher-backdrop'), { onPick: (id) => this.openWorkspace(id) });
@@ -354,7 +355,8 @@ class OverloomApp {
 
     _newSession(id) {
         const mod = id === 'voice-speech' ? 'audio' : ['endless-music', 'music-pad', 'music-map'].includes(id) ? 'music' : 'image';
-        const best = id === 'edit-image' ? 'qwen-image-2.1' : this._pickBestModel(mod);
+        // Voice Blend needs a Base checkpoint (its speaker encoder), so it keeps the one it names.
+        const best = id === 'edit-image' ? 'qwen-image-2.1' : id === 'voice-blend' ? null : this._pickBestModel(mod);
         const graph = createStarterFlow(id, best);
         this._syncBestAvailableModels(graph);
         return {

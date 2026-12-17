@@ -19,6 +19,8 @@ const { renderKrea2, controlBudget, spliceAdjective, SUPPORTED: KREA_SUPPORTED }
 const { armQwenImage } = require('../src/models/families/qwen_image.js');
 const { qwenTtsOptions } = require('../src/models/families/qwen_tts.js');
 const { createDefaultRegistry } = require('../src/models/registry.js');
+const { imageStats } = require('../src/models/blueprints/meters.js');
+const { rangeValues, measuresOf } = require('../src/fabric/sweep.js');
 const { createVector, createMediaValue, canConnectPorts } = require('../src/ir/types.js');
 const { encodeWav16 } = require('../src/ir/adapters/wav_export.js');
 
@@ -410,6 +412,28 @@ async function vectorNodes(store, root) {
     eq([sound.payload.sampleRate, sound.payload.samples.length, sound.durationSec], [16000, 1600, 0.1], 'a sound file loads at its own rate');
     assert(Math.abs(sound.payload.samples[40] - tone[40]) < 1 / 16384, 'its samples, to 16-bit precision');
     console.log('[ok] vector nodes');
+
+    // Meters: a measure each, cosine in one space only, picture stats.
+    const vm = (await run('meter.vector_cosine', {}, { a: createVector('t.s', [1, 0, 0]), b: createVector('t.s', [1, 1, 0]) })).measure.payload;
+    assert(vm.kind === 'measure' && Math.abs(vm.value - Math.SQRT1_2) < 1e-6, `vector match is the cosine (${vm.value})`);
+    let threw = false;
+    try { await run('meter.vector_cosine', {}, { a: createVector('t.s', [1, 0]), b: createVector('t.other', [1, 0]) }); } catch (_) { threw = true; }
+    assert(threw, 'two spaces are not compared');
+    const rgba = new Uint8Array(4 * 4 * 4);
+    for (let i = 0; i < 16; i++) rgba.set(i % 2 ? [255, 0, 0, 255] : [0, 0, 0, 255], 4 * i);
+    const st = imageStats(rgba, 4, 4);
+    assert(Math.abs(st.brightness - 0.2126 / 2) < 1e-6 && st.saturation === 0.5 && st.sharpness > 0 && st.colourfulness > 0, `picture stats (${JSON.stringify(st)})`);
+    const pm = (await run('meter.image', { stat: 'contrast' }, { image: createMediaValue('image', { rgba, width: 4, height: 4 }, { width: 4, height: 4 }) })).measure.payload;
+    assert(pm.label === 'contrast' && Math.abs(pm.value - 0.1063) < 1e-3 && pm.detail.brightness > 0, `a picture meter reports its one stat (${pm.value})`);
+
+    // Sweep helpers: values over a range, and measures told apart by their steps' titles.
+    eq(rangeValues(0, 1, 5), [0, 0.25, 0.5, 0.75, 1], 'a range of five');
+    eq(rangeValues(-1, 1, 4, 0.5), [-1, -0.5, 0.5, 1], 'rounded to the step');
+    const m = (v) => createMediaValue('data', { kind: 'measure', value: v, label: 'voice match', higher: 'better' });
+    const titles = { getNode: (id) => ({ m1: { title: 'Like A' }, m2: { title: 'Like B' } })[id] };
+    const ms = measuresOf({ m1: { measure: m(0.9) }, m2: { measure: m(0.4) }, c: { report: createMediaValue('data', { score: 0.7 }) } }, titles);
+    eq(ms.map((x) => [x.label, x.value]), [['Like A', 0.9], ['Like B', 0.4], ['critic score', 0.7]], 'measures, named apart');
+    console.log('[ok] meters and sweep helpers');
 }
 
 async function main() {

@@ -29,6 +29,13 @@ const WORKSPACES = [
         needs: [{ modality: 'audio', label: 'a voice model' }],
     },
     {
+        id: 'voice-blend',
+        title: 'Voice Blend',
+        icon: '⇄',
+        description: 'Two voices and a blend between them, spoken and measured: make variations over the blend to chart how alike each is to A and to B.',
+        needs: [{ model: '0.6B-Base', label: 'Qwen3-TTS 0.6B Base (it has the speaker encoder)' }],
+    },
+    {
         id: 'endless-music',
         title: 'Endless Music',
         icon: '∞',

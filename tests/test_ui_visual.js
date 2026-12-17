@@ -57,7 +57,7 @@ shot('01_create_image_start');
 
 app.openLauncher();
 assert(app.launcher.isOpen(), 'launcher opens');
-assert(document.querySelectorAll('.launcher-card').length === 8, 'launcher lists the eight workspaces');
+assert(document.querySelectorAll('.launcher-card').length === 9, 'launcher lists the nine workspaces');
 shot('02_launcher');
 app._closeTopOverlay();
 assert(!app.launcher.isOpen(), 'Esc closes the launcher');

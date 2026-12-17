@@ -72,6 +72,24 @@ async function main() {
             console.log(`[ok] Branch & Cull Sweep Engine (4 presets ranked, winner=${sweep.winner.label} score=${sweep.winner.score})`);
         }
 
+        // 3b. A range sweep charted by a meter: exposure up, brightness up, in value order.
+        {
+            const g = new FlowGraph({ name: 'Exposure sweep' });
+            g.addNode({ id: 'field_1', blueprint: 'image.procedural_field', params: { width: 96, height: 96, preset: 'caustics' } });
+            g.addNode({ id: 'grade_1', blueprint: 'image.gpu_grade', params: { exposure: 0 } });
+            g.addNode({ id: 'bright_1', blueprint: 'meter.image', params: { stat: 'brightness' } });
+            g.addEdge({ fromNode: 'field_1', fromPort: 'image', toNode: 'grade_1', toPort: 'image' });
+            g.addEdge({ fromNode: 'grade_1', fromPort: 'image', toNode: 'bright_1', toPort: 'image' });
+            g.stage.primaryNodeId = 'grade_1';
+            const sweep = await runBranchSweep(hub, g, { mode: 'range', targetNodeId: 'grade_1', paramKey: 'exposure', from: -1, to: 1, count: 5, step: 0.05 });
+            const vals = sweep.inOrder.map((c) => c.value);
+            const bright = sweep.inOrder.map((c) => (c.measures.find((m) => m.label === 'brightness') || {}).value);
+            assert(JSON.stringify(vals) === JSON.stringify([-1, -0.5, 0, 0.5, 1]), `swept values in order (${vals})`);
+            assert(bright.every((b, i) => Number.isFinite(b) && (i === 0 || b > bright[i - 1])), `brightness rises with exposure (${bright.map((b) => b && b.toFixed(3))})`);
+            assert(sweep.inOrder.every((c) => c.product && c.product.kind === 'image' && c.rgba && c.rgba.length === 96 * 96 * 4), 'each variation keeps its picture');
+            console.log(`[ok] range sweep with a meter (exposure -1..1 -> brightness ${bright.map((b) => b.toFixed(3)).join(' ')})`);
+        }
+
         // 4. Local LLM Prompt Director (real Qwen3-0.6B via bro.lm if installed)
         {
             const g = new FlowGraph({ name: 'LLM Test' });

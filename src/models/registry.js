@@ -40,6 +40,12 @@ const {
     MAP_BLUEPRINT,
 } = require('./blueprints/vectors.js');
 const { MUSIC_ATLAS_BLUEPRINT } = require('./blueprints/music_atlas.js');
+const {
+    VOICE_MATCH_BLUEPRINT,
+    CLAP_BLUEPRINT,
+    VECTOR_COSINE_BLUEPRINT,
+    IMAGE_METER_BLUEPRINT,
+} = require('./blueprints/meters.js');
 const { YUE2_ENDLESS_BLUEPRINT, MUSIC_TAGS_BLUEPRINT } = require('./blueprints/live_music.js');
 
 class BlueprintRegistry {
@@ -113,7 +119,11 @@ function createDefaultRegistry() {
        .register(MAP_BLUEPRINT)
        .register(MUSIC_TAGS_BLUEPRINT)
        .register(MUSIC_ATLAS_BLUEPRINT)
-       .register(YUE2_ENDLESS_BLUEPRINT);
+       .register(YUE2_ENDLESS_BLUEPRINT)
+       .register(VOICE_MATCH_BLUEPRINT)
+       .register(CLAP_BLUEPRINT)
+       .register(VECTOR_COSINE_BLUEPRINT)
+       .register(IMAGE_METER_BLUEPRINT);
     return reg;
 }
 
@@ -270,6 +280,39 @@ function createStarterFlow(template = 'create-image', preferredModel = null) {
             { nodeId: music.id, key: 'groove', label: 'Drifting ↔ tight groove', group: 'feel' },
             { nodeId: music.id, key: 'pace', label: 'Pace', advanced: true },
             { nodeId: music.id, key: 'seed', label: 'Seed', advanced: true, hint: 'Taken when it starts.' },
+        ];
+        return g;
+    }
+
+    if (template === 'voice-blend') {
+        // A research flow: blend two voices, speak the blend, and measure it. Variations
+        // over the blend's amount chart how the voice moves from A to B.
+        const model = preferredModel || '0.6B-Base';
+        const g = new FlowGraph({ name: 'Voice Blend (Qwen3-TTS)' });
+        const va = g.addNode({ id: 'voice_a', blueprint: 'vector.voice', title: 'Voice A', x: 40, y: 60, params: { model, controls: { voice: [-1.5, 0.8] } } });
+        const vb = g.addNode({ id: 'voice_b', blueprint: 'vector.voice', title: 'Voice B', x: 40, y: 260, params: { model, controls: { voice: [1.5, -0.8] } } });
+        const mix = g.addNode({ id: 'blend_1', blueprint: 'vector.mix', title: 'Blend', x: 300, y: 160, params: { amount: 0.5 } });
+        const tts = g.addNode({
+            id: 'tts_1', blueprint: 'audio.qwen_tts', title: 'Speak the blend', x: 540, y: 140,
+            params: { model, script: 'The quick brown fox jumps over the lazy dog, then naps in the afternoon sun.', language: 'english', temperature: 0.3, seed: 7 },
+        });
+        const match = g.addNode({ id: 'match_a', blueprint: 'meter.voice_match', title: 'Like voice A', x: 820, y: 60, params: { model } });
+        const matchB = g.addNode({ id: 'match_b', blueprint: 'meter.voice_match', title: 'Like voice B', x: 820, y: 260, params: { model } });
+        g.addEdge({ fromNode: va.id, fromPort: 'voice', toNode: mix.id, toPort: 'a' });
+        g.addEdge({ fromNode: vb.id, fromPort: 'voice', toNode: mix.id, toPort: 'b' });
+        g.addEdge({ fromNode: mix.id, fromPort: 'vector', toNode: tts.id, toPort: 'voice' });
+        for (const [m, v] of [[match, va], [matchB, vb]]) {
+            g.addEdge({ fromNode: tts.id, fromPort: 'audio', toNode: m.id, toPort: 'audio' });
+            g.addEdge({ fromNode: v.id, fromPort: 'voice', toNode: m.id, toPort: 'voice' });
+        }
+        g.stage.primaryNodeId = tts.id;
+        g.promoted = [
+            { nodeId: tts.id, key: 'script', label: 'Script', role: 'prompt' },
+            { nodeId: mix.id, key: 'amount', label: 'A ↔ B', hint: 'Make variations over this to chart the blend.' },
+            { nodeId: va.id, key: 'controls', label: 'Voice A' },
+            { nodeId: vb.id, key: 'controls', label: 'Voice B' },
+            { nodeId: tts.id, key: 'model', label: 'Voice model', advanced: true },
+            { nodeId: tts.id, key: 'seed', label: 'Seed', advanced: true },
         ];
         return g;
     }

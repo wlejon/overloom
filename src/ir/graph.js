@@ -160,9 +160,9 @@ class FlowGraph {
 
     /**
      * Topological order of nodes needed to compute `targetNodeIds` (or all nodes if omitted).
-     * Explicit loop edges are ignored for DAG ordering and handled by the executor's loop runner.
+     * Nodes in `stopAtSet` (already supplied externally) are included as leaves without walking their ancestors.
      */
-    topoSort(targetNodeIds = null) {
+    topoSort(targetNodeIds = null, stopAtSet = null) {
         let subset;
         if (Array.isArray(targetNodeIds) && targetNodeIds.length > 0) {
             subset = new Set();
@@ -171,6 +171,7 @@ class FlowGraph {
                 const id = stack.pop();
                 if (subset.has(id) || !this.nodes.has(id)) continue;
                 subset.add(id);
+                if (stopAtSet && stopAtSet.has(id)) continue;
                 for (const e of this.incomingEdges(id)) {
                     if (!e.loop) stack.push(e.fromNode);
                 }
@@ -221,10 +222,14 @@ class FlowGraph {
      * Computes deterministic content-addressed execution keys for every node in topo order.
      * Changing a downstream param leaves upstream node keys untouched (cache hit).
      */
-    computeExecutionKeys(blueprintVersions = {}, weightHashes = {}, targetNodeIds = null) {
-        const order = this.topoSort(targetNodeIds);
+    computeExecutionKeys(blueprintVersions = {}, weightHashes = {}, targetNodeIds = null, stopAtSet = null, preloadedHashes = null) {
+        const order = this.topoSort(targetNodeIds, stopAtSet);
         const keys = new Map();
         for (const id of order) {
+            if (preloadedHashes && preloadedHashes[id]) {
+                keys.set(id, preloadedHashes[id]);
+                continue;
+            }
             const node = this.nodes.get(id);
             const upstream = {};
             for (const e of this.incomingEdges(id)) {

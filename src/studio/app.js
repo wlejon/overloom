@@ -1,7 +1,7 @@
-// Overloom Studio — Complete Main Windowed Controller.
-// Synchronizes Stage (Mask Brush, Compare Wipe, 3D Orbit, Audio Playback, Sweep Grid),
-// Flow (Pan/Zoom, Wire Edit, Status Halos, Glass Box live .bk compile), Compute Drawer,
-// Undo/Redo, Save/Open .overloom.json, Command Palette (Ctrl+K), and PNG/WAV export.
+// Overloom Studio — Main Windowed Controller.
+// Clean, modern SOTA workflow: Create Image (Qwen-Image 2.1 / Sana 1.6B & 600M / FLUX.1),
+// Edit Image, Voice & Speech (Qwen3-TTS), LLM-Directed Image, and Image to 3D (TripoSplat),
+// with dynamic local + remote model pickers and zero-copy GPU presentation.
 
 'use strict';
 
@@ -22,14 +22,18 @@ const { FlowView } = require('./flow/flow_view.js');
 const { ComputeDrawer } = require('./compute/compute_drawer.js');
 const { CommandPalette } = require('./command_palette.js');
 
+const IMAGE_MODEL_PRIORITY = ['sana-1600m', 'sana-600m', 'qwen-image-2.1', 'flux-schnell-fp8', 'pixart-sigma'];
+const AUDIO_MODEL_PRIORITY = ['qwen3-tts-1.7b-voicedesign', 'qwen3-tts-1.7b-customvoice', 'qwen3-tts-0.6b-customvoice', 'qwen3-tts-0.6b-base'];
+const LLM_MODEL_PRIORITY = ['Qwen3-0.6B', 'Qwen3.5-0.8B', 'Qwen3-VL-2B-Instruct', 'gemma-2-2b-it'];
+
 class OverloomApp {
     constructor() {
         this.hub = new FabricHub({ useWorker: true, workerScript: 'worker.js' });
-        this.graph = createStarterFlow('multimodal-studio');
+        this.graph = createStarterFlow('create-image');
         this.lens = 'stage';
         this.selectedNodeId = this.graph.stage.primaryNodeId;
         this.glassBoxNodeId = null;
-        this.liveAutoRun = true;
+        this.liveGradeAuto = true;
         this.runningId = null;
         this.debounceTimer = null;
         this.lastResults = {};
@@ -51,11 +55,12 @@ class OverloomApp {
             <header class="topbar">
                 <div class="brand-group">
                     <div class="brand-mark"><div class="brand-glyph"></div>OVERLOOM</div>
-                    <select class="template-select" id="template-select">
-                        <option value="multimodal-studio">Multi-Modal Studio</option>
-                        <option value="sd15-lcm">SD 1.5 / LCM Synthesis</option>
-                        <option value="pixart-dit">PixArt-Sigma DiT (T5-XXL)</option>
-                        <option value="llm-directed">LLM-Directed Studio</option>
+                    <select class="template-select" id="template-select" style="width:210px">
+                        <option value="create-image">Create Image</option>
+                        <option value="edit-image">Edit Image (Qwen-Image 2.1)</option>
+                        <option value="voice-speech">Voice &amp; Speech (Qwen3-TTS)</option>
+                        <option value="llm-directed">LLM-Directed Image</option>
+                        <option value="image-to-3d">Image to 3D (TripoSplat)</option>
                     </select>
                 </div>
 
@@ -66,14 +71,14 @@ class OverloomApp {
                 </div>
 
                 <div class="transport-group">
-                    <button class="btn btn-primary" id="btn-run" title="Run Flow (Space)">Run</button>
+                    <button class="btn btn-primary" id="btn-run" title="Run (Space)">Run</button>
                     <button class="btn" id="btn-fork" title="Fork Take (F)">Fork</button>
                     <button class="btn" id="btn-save" title="Save Project (Ctrl+S)">Save</button>
-                    <button class="btn" id="btn-export" title="Export PNG with Provenance">Export</button>
+                    <button class="btn" id="btn-export" title="Export PNG">Export</button>
                     <button class="btn" id="btn-cmd" title="Command Palette (Ctrl+K)">⌘K</button>
                     <div class="hw-pill" id="hw-pill" title="Open Compute Fabric & Models">
                         <span class="hw-dot"></span>
-                        <span id="hw-pill-text">Probing hardware...</span>
+                        <span id="hw-pill-text">Probing...</span>
                     </div>
                 </div>
             </header>
@@ -89,11 +94,7 @@ class OverloomApp {
 
                 <aside class="inspector">
                     <div class="inspector-head">
-                        <span class="inspector-title" id="inspector-title">Stage Controls</span>
-                        <label style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--ink-dim);cursor:pointer">
-                            <input type="checkbox" id="live-autorun" checked />
-                            Live
-                        </label>
+                        <span class="inspector-title" id="inspector-title">Controls</span>
                     </div>
                     <div class="inspector-body" id="inspector-body"></div>
                 </aside>
@@ -111,10 +112,14 @@ class OverloomApp {
         this.toastEl = root.querySelector('#status-toast');
 
         this.stageView = new StageView(root.querySelector('#stage-pane'), {
+            onRun: () => this.runFlow({ recordTake: true }),
+            onOpenCompute: () => {
+                this.computeDrawer.render(this.hub);
+                this.computeDrawer.open();
+            },
             onSelectTake: (takeId) => this._selectTake(takeId),
             onOpenSweep: () => this.sweepModal.open(),
             onApplyMask: (grid) => this._applyPaintedMask(grid),
-            onOrbit3d: (dAz, dEl) => this._orbitScene3d(dAz, dEl),
             onExportWav: (audioVal) => this._exportWav(audioVal),
         });
 
@@ -149,15 +154,18 @@ class OverloomApp {
                 await this.hub.refreshTopology();
                 this._updateHardwarePill();
                 this.computeDrawer.render(this.hub);
+                this._renderInspector();
             },
             onConnectRemote: async (url, token) => {
                 try {
                     this.toast(`Connecting to ${url}...`);
                     await this.hub.connectRemote(url, token);
                     this._updateHardwarePill();
+                    this._syncBestAvailableModels();
                     this.computeDrawer.render(this.hub);
                     this._renderInspector();
-                    this.toast('Connected remote compute server');
+                    this._updateEmptyPrompt();
+                    this.toast('Connected remote GPU server');
                 } catch (err) {
                     this.toast(`Connect failed: ${err.message}`);
                 }
@@ -171,13 +179,14 @@ class OverloomApp {
             },
             onPreferRemote: (val) => {
                 this.hub.preferRemoteForModels = Boolean(val);
-                this.toast(val ? 'Heavy models routed to remote peers' : 'Routing set to Auto');
+                this.toast(val ? 'Heavy models routed to remote GPUs' : 'Routing set to Auto');
             },
             onProvisionModel: async (nodeId, modelId) => {
                 try {
                     this.toast(`Provisioning ${modelId} on ${nodeId}...`);
                     await this.hub.provisionModel(nodeId, modelId);
                     this.computeDrawer.render(this.hub);
+                    this._renderInspector();
                     this.toast(`Provisioned ${modelId} on ${nodeId}`);
                 } catch (err) {
                     this.toast(`Provision failed: ${err.message}`);
@@ -191,17 +200,14 @@ class OverloomApp {
         root.querySelector('#template-select').addEventListener('change', (e) => {
             this.loadTemplate(e.target.value);
         });
-        root.querySelector('#btn-run').addEventListener('click', () => this.runFlow({ recordTake: false }));
+        root.querySelector('#btn-run').addEventListener('click', () => this.runFlow({ recordTake: true }));
         root.querySelector('#btn-fork').addEventListener('click', () => this._forkTake());
         root.querySelector('#btn-save').addEventListener('click', () => this.saveProject());
         root.querySelector('#btn-export').addEventListener('click', () => this._exportPng());
         root.querySelector('#btn-cmd').addEventListener('click', () => this.openCommandPalette());
         root.querySelector('#hw-pill').addEventListener('click', () => {
             this.computeDrawer.render(this.hub);
-            this.computeDrawer.toggle();
-        });
-        root.querySelector('#live-autorun').addEventListener('change', (e) => {
-            this.liveAutoRun = e.target.checked;
+            this.computeDrawer.open();
         });
     }
 
@@ -226,13 +232,87 @@ class OverloomApp {
 
         const info = await this.hub.init();
         this.flowView.setBlueprints(info.blueprints);
+        this._syncBestAvailableModels();
         this._updateHardwarePill();
         this.computeDrawer.render(this.hub);
         this.flowView.render(this.graph, this.selectedNodeId, this.lastRoutePlan);
         this._renderInspector();
+        this._updateEmptyPrompt();
 
-        await this.runFlow({ recordTake: true, takeLabel: 'Take 1' });
         window.__overloom = this;
+    }
+
+    /**
+     * Collects all installed models across Local + Connected Remote GPUs, filtered by modality.
+     */
+    _collectInstalledModels(modalityFilter = null) {
+        const nodes = this.hub.router.listNodes();
+        const out = [];
+        const seen = new Set();
+        for (const n of nodes) {
+            const cat = this.hub.catalogs.get(n.id) || [];
+            for (const m of cat) {
+                if (!m || !m.installed) continue;
+                if (m.family === 'sd15-legacy') continue; // Keep ancient SD 1.5 out of primary dropdowns
+                if (modalityFilter && m.modality !== modalityFilter) continue;
+                const key = `${m.id}@${n.id}`;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                out.push({
+                    id: m.id,
+                    name: m.name || m.id,
+                    family: m.family,
+                    modality: m.modality,
+                    nodeId: n.id,
+                    nodeLabel: n.label,
+                });
+            }
+        }
+        return out;
+    }
+
+    _pickBestModel(modalityFilter) {
+        const list = this._collectInstalledModels(modalityFilter);
+        if (list.length === 0) return null;
+        const prio = modalityFilter === 'audio'
+            ? AUDIO_MODEL_PRIORITY
+            : (modalityFilter === 'text' ? LLM_MODEL_PRIORITY : IMAGE_MODEL_PRIORITY);
+        for (const p of prio) {
+            const hit = list.find((m) => m.id === p);
+            if (hit) return hit.id;
+        }
+        return list[0].id;
+    }
+
+    _syncBestAvailableModels() {
+        for (const node of this.graph.nodes.values()) {
+            const bp = this.hub.blueprints.get(node.blueprint);
+            if (!bp || !node.params || typeof node.params.model !== 'string') continue;
+            const modFilter = bp.modelFilter || (bp.modality === 'audio' ? 'audio' : (bp.modality === 'scene3d' ? 'scene3d' : (bp.modality === 'text' ? 'text' : 'image')));
+            const avail = this._collectInstalledModels(modFilter);
+            if (avail.length > 0 && !avail.some((m) => m.id === node.params.model)) {
+                node.params.model = this._pickBestModel(modFilter) || avail[0].id;
+            }
+        }
+    }
+
+    _updateEmptyPrompt() {
+        if (this.stageView.stageMode !== 'empty') return;
+        const imgModels = this._collectInstalledModels('image');
+        const audioModels = this._collectInstalledModels('audio');
+        const total = imgModels.length + audioModels.length;
+        if (total > 0) {
+            const names = imgModels.slice(0, 3).map((m) => m.id).join(', ');
+            this.stageView.showEmpty(
+                this.graph.name || 'Ready to Create',
+                `Available models: <b>${names || audioModels[0].id}</b>. Adjust your prompt on the right and click <b>Run</b> (Space).`
+            );
+        } else {
+            this.stageView.showEmpty(
+                'Connect a GPU or Install a Model',
+                'No local AI checkpoints were found on this machine yet. Click <b>Compute &amp; Models</b> to connect your remote GPU server (e.g. Halo) or provision models.'
+            );
+        }
     }
 
     _pushUndo() {
@@ -250,7 +330,6 @@ class OverloomApp {
         this._renderInspector();
         this.stageView.renderTakes(this.graph, this.takeThumbnails);
         this.toast('Undid last change');
-        this.runFlow({ recordTake: false });
         return true;
     }
 
@@ -263,7 +342,6 @@ class OverloomApp {
         this._renderInspector();
         this.stageView.renderTakes(this.graph, this.takeThumbnails);
         this.toast('Redid change');
-        this.runFlow({ recordTake: false });
         return true;
     }
 
@@ -281,16 +359,22 @@ class OverloomApp {
 
     loadTemplate(name) {
         this._pushUndo();
-        this.graph = createStarterFlow(name);
+        const modFilter = name === 'voice-speech' ? 'audio' : 'image';
+        const best = name === 'edit-image' ? 'qwen-image-2.1' : this._pickBestModel(modFilter);
+        this.graph = createStarterFlow(name, best);
+        this._syncBestAvailableModels();
         this.selectedNodeId = this.graph.stage.primaryNodeId;
         this.glassBoxNodeId = null;
         this.takeThumbnails.clear();
+        this.lastResults = {};
         this.flowView.clearStatuses();
         const sel = document.getElementById('template-select');
         if (sel) sel.value = name;
+        this.stageView.renderTakes(this.graph, this.takeThumbnails);
+        this.stageView.showEmpty(this.graph.name, 'Configure your prompt and model on the right, then click <b>Run</b> (Space).');
+        this._updateEmptyPrompt();
         this.flowView.render(this.graph, this.selectedNodeId, {});
         this._renderInspector();
-        this.runFlow({ recordTake: true, takeLabel: 'Take 1' });
     }
 
     saveProject(filePath = null) {
@@ -316,7 +400,6 @@ class OverloomApp {
             this._renderInspector();
             this.stageView.renderTakes(this.graph, this.takeThumbnails);
             this.toast(`Opened ${path.basename(loaded.path)}`);
-            this.runFlow({ recordTake: false });
         } catch (err) {
             this.toast(`Open failed: ${err.message}`);
         }
@@ -324,7 +407,7 @@ class OverloomApp {
 
     openCommandPalette() {
         const cmds = [
-            { group: 'Transport', title: 'Run Flow', shortcut: 'Space', run: () => this.runFlow({ recordTake: false }) },
+            { group: 'Transport', title: 'Run Flow', shortcut: 'Space', run: () => this.runFlow({ recordTake: true }) },
             { group: 'Transport', title: 'Fork New Take', shortcut: 'F', run: () => this._forkTake() },
             { group: 'Explore', title: 'Open Branch & Cull Sweep Explorer', shortcut: '', run: () => this.sweepModal.open() },
             { group: 'Stage', title: 'Toggle Mask Brush Overlay', shortcut: 'M', run: () => this.stageView.toggleMaskMode() },
@@ -338,10 +421,11 @@ class OverloomApp {
             { group: 'Project', title: 'Export PNG with Embedded Provenance', shortcut: '', run: () => this._exportPng() },
             { group: 'Edit', title: 'Undo', shortcut: 'Ctrl+Z', run: () => this.undo() },
             { group: 'Edit', title: 'Redo', shortcut: 'Ctrl+Shift+Z', run: () => this.redo() },
-            { group: 'Template', title: 'Multi-Modal Studio (Instant 120fps)', run: () => this.loadTemplate('multimodal-studio') },
-            { group: 'Template', title: 'SD 1.5 / LCM Synthesis', run: () => this.loadTemplate('sd15-lcm') },
-            { group: 'Template', title: 'PixArt-Sigma DiT (T5-XXL)', run: () => this.loadTemplate('pixart-dit') },
-            { group: 'Template', title: 'LLM-Directed Studio', run: () => this.loadTemplate('llm-directed') },
+            { group: 'Workspace', title: 'Create Image (Sana / Qwen-Image 2.1 / FLUX)', run: () => this.loadTemplate('create-image') },
+            { group: 'Workspace', title: 'Edit Image (Qwen-Image 2.1)', run: () => this.loadTemplate('edit-image') },
+            { group: 'Workspace', title: 'Voice & Speech (Qwen3-TTS)', run: () => this.loadTemplate('voice-speech') },
+            { group: 'Workspace', title: 'LLM-Directed Image', run: () => this.loadTemplate('llm-directed') },
+            { group: 'Workspace', title: 'Image to 3D (TripoSplat)', run: () => this.loadTemplate('image-to-3d') },
         ];
 
         for (const p of listSavedProjects().slice(0, 5)) {
@@ -387,14 +471,8 @@ class OverloomApp {
             }
 
             if (recordTake) {
-                let criticScore = null;
-                for (const pm of Object.values(this.lastResults)) {
-                    if (pm && pm.report && pm.report.payload && typeof pm.report.payload.score === 'number') {
-                        criticScore = pm.report.payload.score;
-                    }
-                }
                 const take = this.graph.recordTake(takeLabel || `Take ${this.graph.takes.length + 1}`, {
-                    metrics: Object.assign({}, this.lastMetrics, { criticScore }),
+                    metrics: Object.assign({}, this.lastMetrics),
                 });
                 const prim = this._getPrimaryImage();
                 if (prim && prim.rgba) {
@@ -416,13 +494,20 @@ class OverloomApp {
         }
     }
 
-    _scheduleAutoRun() {
-        if (!this.liveAutoRun) return;
+    _scheduleGradeRefresh(node) {
+        // Live GPU .bk grade sliders update instantaneously without re-running upstream heavy models!
+        const bp = this.hub.blueprints.get(node.blueprint);
+        if (!bp || bp.kind === 'model') return;
+        if (this.stageView.stageMode === 'empty') return;
         if (this.debounceTimer) clearTimeout(this.debounceTimer);
         this.debounceTimer = setTimeout(() => {
             this.debounceTimer = null;
-            this.runFlow({ recordTake: false });
-        }, 45);
+            if (node.blueprint === 'image.gpu_grade' && this.lastResults && Object.keys(this.lastResults).length > 0) {
+                this.stageView.presentResults(this.graph, this.lastResults, this.lastMetrics, this.lastRoutePlan);
+            } else {
+                this.runFlow({ recordTake: false });
+            }
+        }, 35);
     }
 
     _applyPaintedMask(grid) {
@@ -436,10 +521,9 @@ class OverloomApp {
                 id: 'stage_mask_1',
                 blueprint: 'mask.shape',
                 title: 'Stage Paint Mask',
-                x: 330, y: 470,
+                x: 120, y: 340,
                 params: { width: 512, height: 512, shape: 'radial', radius: 0.45, feather: 0.25, invert: false, paintedGrid: grid },
             });
-            // Auto-wire to Composite or SD 1.5 mask port if present
             for (const n of this.graph.nodes.values()) {
                 if (n.blueprint === 'image.composite' || n.blueprint === 'image.sd15_lcm') {
                     this.graph.addEdge({ fromNode: maskNode.id, fromPort: 'mask', toNode: n.id, toPort: 'mask' }, this.hub.blueprints);
@@ -451,24 +535,7 @@ class OverloomApp {
         }
         this.stageView.toggleMaskMode(false);
         this.flowView.render(this.graph, this.selectedNodeId, this.lastRoutePlan);
-        this.toast('Painted Stage Mask applied to Flow');
-        this.runFlow({ recordTake: false });
-    }
-
-    _orbitScene3d(dAz, dEl) {
-        for (const n of this.graph.nodes.values()) {
-            if (n.blueprint === 'scene3d.camera_guide') {
-                let az = Number(n.params.azimuth ?? 32) + dAz;
-                if (az > 180) az -= 360;
-                if (az < -180) az += 360;
-                const el = Math.max(5, Math.min(80, Number(n.params.elevation ?? 24) + dEl));
-                n.params.azimuth = Math.round(az);
-                n.params.elevation = Math.round(el);
-                this._renderInspector();
-                this._scheduleAutoRun();
-                break;
-            }
-        }
+        this.toast('Painted Stage Mask added to Flow');
     }
 
     _promoteSweepCandidate(cand) {
@@ -527,7 +594,7 @@ class OverloomApp {
             routePlan: this.lastRoutePlan,
         });
         savePngWithProvenance(outPath, img.rgba, img.width, img.height, prov, { comment: 'Generated with Overloom' });
-        this.toast(`Exported PNG + provenance → ${path.basename(outPath)}`);
+        this.toast(`Exported PNG → ${path.basename(outPath)}`);
     }
 
     _exportWav(audioVal) {
@@ -537,7 +604,7 @@ class OverloomApp {
             : path.join(os.tmpdir(), 'overloom-exports');
         fs.mkdirSync(outDir, { recursive: true });
         const outPath = path.join(outDir, `overloom_${Date.now()}.wav`);
-        saveWavFile(outPath, audioVal.payload.samples, audioVal.sampleRate || 22050, 1);
+        saveWavFile(outPath, audioVal.payload.samples, audioVal.sampleRate || 24000, 1);
         this.toast(`Exported WAV → ${path.basename(outPath)}`);
     }
 
@@ -575,7 +642,6 @@ class OverloomApp {
             this._pushUndo();
             this.graph.addEdge({ fromNode, fromPort, toNode, toPort }, this.hub.blueprints);
             this.flowView.render(this.graph, this.selectedNodeId, this.lastRoutePlan);
-            this._scheduleAutoRun();
         } catch (err) {
             this.toast(err.message);
         }
@@ -586,7 +652,6 @@ class OverloomApp {
         if (this.graph.removeEdge(edgeId)) {
             this.flowView.render(this.graph, this.selectedNodeId, this.lastRoutePlan);
             this.toast('Disconnected wire');
-            this._scheduleAutoRun();
         }
     }
 
@@ -594,7 +659,7 @@ class OverloomApp {
         this.inspectorBody.innerHTML = '';
 
         if (this.lens === 'stage' && !this.glassBoxNodeId && this.graph.promoted.length > 0) {
-            this.inspectorTitle.textContent = 'Stage Controls';
+            this.inspectorTitle.textContent = this.graph.name || 'Controls';
             for (const item of this.graph.promoted) {
                 const node = this.graph.getNode(item.nodeId);
                 if (!node) continue;
@@ -634,7 +699,6 @@ class OverloomApp {
             if (sel.value === 'auto') this.graph.setNodePlacement(node.id, { mode: 'auto' });
             else this.graph.setNodePlacement(node.id, { mode: 'pin', nodeId: sel.value.slice(4), deviceIndex: 0 });
             this.flowView.render(this.graph, this.selectedNodeId, this.lastRoutePlan);
-            this._scheduleAutoRun();
         });
         this.inspectorBody.appendChild(placeWrap);
 
@@ -697,6 +761,32 @@ class OverloomApp {
         wrap.className = 'control-group';
         const val = node.params[pDesc.key] !== undefined ? node.params[pDesc.key] : pDesc.default;
 
+        if (pDesc.type === 'model') {
+            const modFilter = pDesc.modalityFilter || null;
+            const installed = this._collectInstalledModels(modFilter);
+            if (installed.length > 0) {
+                const hasCur = installed.some((m) => m.id === val);
+                const optsHtml = (hasCur ? '' : `<option value="${val}">${val} (not installed)</option>`)
+                    + installed.map((m) => `<option value="${m.id}">${m.id} · ${m.nodeLabel}</option>`).join('');
+                wrap.innerHTML = `<div class="control-label"><span>${label}</span></div><select>${optsHtml}</select>`;
+                const sel = wrap.querySelector('select');
+                sel.value = String(val);
+                sel.addEventListener('change', () => {
+                    this._pushUndo();
+                    node.params[pDesc.key] = sel.value;
+                });
+                return wrap;
+            }
+            // Fallback text input when no models are discovered yet
+            wrap.innerHTML = `<div class="control-label"><span>${label}</span></div><input type="text" value="${String(val || '')}" />`;
+            const inp = wrap.querySelector('input');
+            inp.addEventListener('change', () => {
+                this._pushUndo();
+                node.params[pDesc.key] = inp.value;
+            });
+            return wrap;
+        }
+
         if (pDesc.type === 'range') {
             wrap.innerHTML = `
                 <div class="control-label"><span>${label}</span><span class="control-val">${val}</span></div>
@@ -708,7 +798,7 @@ class OverloomApp {
                 const v = parseFloat(inp.value);
                 node.params[pDesc.key] = v;
                 valEl.textContent = v;
-                this._scheduleAutoRun();
+                this._scheduleGradeRefresh(node);
             });
         } else if (pDesc.type === 'select') {
             const opts = (pDesc.options || []).map((o) => `<option value="${o}">${o}</option>`).join('');
@@ -718,16 +808,14 @@ class OverloomApp {
             sel.addEventListener('change', () => {
                 this._pushUndo();
                 node.params[pDesc.key] = sel.value;
-                this._scheduleAutoRun();
+                this._scheduleGradeRefresh(node);
             });
         } else if (pDesc.type === 'textarea') {
             wrap.innerHTML = `<div class="control-label"><span>${label}</span></div><textarea></textarea>`;
             const ta = wrap.querySelector('textarea');
             ta.value = String(val || '');
-            ta.addEventListener('change', () => {
-                this._pushUndo();
+            ta.addEventListener('input', () => {
                 node.params[pDesc.key] = ta.value;
-                this._scheduleAutoRun();
             });
         } else if (pDesc.type === 'boolean') {
             wrap.innerHTML = `<label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" ${val ? 'checked' : ''} /><span>${label}</span></label>`;
@@ -735,7 +823,7 @@ class OverloomApp {
             cb.addEventListener('change', () => {
                 this._pushUndo();
                 node.params[pDesc.key] = cb.checked;
-                this._scheduleAutoRun();
+                this._scheduleGradeRefresh(node);
             });
         } else if (pDesc.type === 'number') {
             wrap.innerHTML = `<div class="control-label"><span>${label}</span></div><input type="number" min="${pDesc.min ?? ''}" max="${pDesc.max ?? ''}" step="${pDesc.step ?? 1}" value="${val}" />`;
@@ -743,7 +831,6 @@ class OverloomApp {
             inp.addEventListener('change', () => {
                 this._pushUndo();
                 node.params[pDesc.key] = parseFloat(inp.value);
-                this._scheduleAutoRun();
             });
         } else {
             wrap.innerHTML = `<div class="control-label"><span>${label}</span></div><input type="text" value="${String(val || '')}" />`;
@@ -751,7 +838,6 @@ class OverloomApp {
             inp.addEventListener('change', () => {
                 this._pushUndo();
                 node.params[pDesc.key] = inp.value;
-                this._scheduleAutoRun();
             });
         }
         return wrap;
@@ -763,7 +849,7 @@ class OverloomApp {
         if (!local) return;
         const d0 = local.devices && local.devices[0];
         const memLabel = d0
-            ? (d0.currentBytes > 0 ? formatBytes(d0.currentBytes) : `${formatBytes(d0.peakBytes)} peak`)
+            ? (d0.currentBytes > 0 ? formatBytes(d0.currentBytes) : `${formatBytes(d0.peakBytes)}`)
             : '0 B';
         const remoteCount = nodes.filter((n) => n.kind === 'remote').length;
         this.hwPillText.textContent = `${local.backend.toUpperCase()} · ${memLabel}${remoteCount ? ` + ${remoteCount} remote` : ''}`;
@@ -805,7 +891,7 @@ class OverloomApp {
             else if (e.key.toLowerCase() === 'm') this.stageView.toggleMaskMode();
             else if (e.key.toLowerCase() === 'c') this.stageView.toggleCompareMode();
             else if (e.key.toLowerCase() === 'f') this._forkTake();
-            else if (e.key === ' ') { e.preventDefault(); this.runFlow({ recordTake: false }); }
+            else if (e.key === ' ') { e.preventDefault(); this.runFlow({ recordTake: true }); }
         });
     }
 
@@ -827,7 +913,6 @@ class OverloomApp {
                     this.flowView.render(this.graph, this.selectedNodeId, {});
                     this._renderInspector();
                     this.toast(`Loaded project ${file.name}`);
-                    this.runFlow({ recordTake: true, takeLabel: file.name });
                     return;
                 }
                 if (lower.endsWith('.png')) {
@@ -840,9 +925,13 @@ class OverloomApp {
                         this.flowView.render(this.graph, this.selectedNodeId, {});
                         this._renderInspector();
                         this.toast(`Imported ${info.format} flow from ${file.name}`);
-                        this.runFlow({ recordTake: true, takeLabel: file.name });
-                    } else {
-                        this.toast(`${file.name} has no embedded flow provenance`);
+                    } else if (file.path) {
+                        // Dropped plain image -> load it into Edit Image workspace!
+                        this.loadTemplate('edit-image');
+                        const loadNode = this.graph.getNode('load_1');
+                        if (loadNode) loadNode.params.path = file.path;
+                        this._renderInspector();
+                        this.toast(`Loaded ${file.name} into Edit Image (Qwen-Image 2.1)`);
                     }
                 }
             } catch (err) {

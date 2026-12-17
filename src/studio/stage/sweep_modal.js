@@ -19,10 +19,10 @@ class SweepModal {
                     <button class="btn btn-sm" id="sweep-close">Close</button>
                 </div>
                 <div class="sweep-controls">
-                    <select id="sweep-mode" class="template-select" style="width:185px">
+                    <select id="sweep-mode" class="template-select" style="width:205px">
                         <option value="seeds">Sweep Seeds (4×)</option>
                         <option value="seeds6">Sweep Seeds (6×)</option>
-                        <option value="presets">Sweep Field Presets (4×)</option>
+                        <option value="guidance">Sweep Guidance (2.5..7.5)</option>
                         <option value="exposure">Sweep Exposure (-0.4..+0.5)</option>
                     </select>
                     <button class="btn btn-primary btn-sm" id="sweep-run-btn">Run Sweep</button>
@@ -76,12 +76,12 @@ class SweepModal {
 
     _buildSpec(mode) {
         if (mode === 'seeds6') return { mode: 'seeds', count: 6 };
-        if (mode === 'presets') {
+        if (mode === 'guidance') {
             return {
                 mode: 'values',
-                targetNodeId: 'field_1',
-                paramKey: 'preset',
-                values: ['prism-silk', 'architectural-sun', 'orbital-rings', 'caustics'],
+                targetNodeId: 'gen_1',
+                paramKey: 'guidance',
+                values: [2.5, 4.0, 5.5, 7.5],
             };
         }
         if (mode === 'exposure') {

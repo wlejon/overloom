@@ -10,43 +10,34 @@ const os = require('os');
 const { sha256Hex } = require('../ir/hash.js');
 const { ensureTensorInit } = require('./hardware.js');
 
-// Declarative catalog of known models for zero-manual-download provisioning.
+// Declarative catalog of modern models for zero-manual-download provisioning.
 const MODEL_MANIFESTS = {
-    'lcm-dreamshaper': {
-        id: 'lcm-dreamshaper',
-        name: 'LCM DreamShaper v7 (SD 1.5, 4-step)',
-        family: 'sd15',
+    'qwen-image-2.1': {
+        id: 'qwen-image-2.1',
+        name: 'Qwen-Image 2.1 (7.1B MMDiT + Edit)',
+        family: 'qwen-image',
         modality: 'image',
-        estimatedBytes: 2150 * 1024 * 1024,
-        quant: 'fp16',
-        hfRepo: 'SimianLuo/LCM_Dreamshaper_v7',
-        files: [
-            { rel: 'tokenizer/vocab.json', url: 'https://huggingface.co/SimianLuo/LCM_Dreamshaper_v7/resolve/main/tokenizer/vocab.json' },
-            { rel: 'tokenizer/merges.txt', url: 'https://huggingface.co/SimianLuo/LCM_Dreamshaper_v7/resolve/main/tokenizer/merges.txt' },
-            { rel: 'text_encoder/model.safetensors', url: 'https://huggingface.co/SimianLuo/LCM_Dreamshaper_v7/resolve/main/text_encoder/model.fp16.safetensors' },
-            { rel: 'unet/diffusion_pytorch_model.safetensors', url: 'https://huggingface.co/SimianLuo/LCM_Dreamshaper_v7/resolve/main/unet/diffusion_pytorch_model.fp16.safetensors' },
-            { rel: 'vae/diffusion_pytorch_model.safetensors', url: 'https://huggingface.co/SimianLuo/LCM_Dreamshaper_v7/resolve/main/vae/diffusion_pytorch_model.fp16.safetensors' },
-        ],
+        estimatedBytes: 30900 * 1024 * 1024,
+        quant: 'bf16',
+        hfRepo: 'Qwen/Qwen-Image',
+        files: [],
     },
-    'pixart-sigma': {
-        id: 'pixart-sigma',
-        name: 'PixArt-Sigma 900M (DiT + T5-XXL)',
-        family: 'dit-pixart',
+    'sana-1600m': {
+        id: 'sana-1600m',
+        name: 'Sana 1.6B (Gemma-2 Linear DiT)',
+        family: 'sana',
         modality: 'image',
-        estimatedBytes: 1850 * 1024 * 1024,
+        estimatedBytes: 7200 * 1024 * 1024,
         quant: 'fp16',
-        hfRepo: 'PixArt-alpha/PixArt-Sigma-XL-2-1024-MS',
-        files: [
-            { rel: 'transformer/diffusion_pytorch_model.safetensors', url: 'https://huggingface.co/PixArt-alpha/PixArt-Sigma-XL-2-1024-MS/resolve/main/transformer/diffusion_pytorch_model.safetensors' },
-            { rel: 'vae/diffusion_pytorch_model.safetensors', url: 'https://huggingface.co/PixArt-alpha/PixArt-Sigma-XL-2-1024-MS/resolve/main/vae/diffusion_pytorch_model.safetensors' },
-        ],
+        hfRepo: 'Efficient-Large-Model/Sana_1600M_1024px_diffusers',
+        files: [],
     },
     'sana-600m': {
         id: 'sana-600m',
-        name: 'Sana 600M (Linear-Attention DiT)',
-        family: 'dit-sana',
+        name: 'Sana 600M (Fast Linear DiT)',
+        family: 'sana',
         modality: 'image',
-        estimatedBytes: 1400 * 1024 * 1024,
+        estimatedBytes: 6800 * 1024 * 1024,
         quant: 'fp16',
         hfRepo: 'Efficient-Large-Model/Sana_600M_512px_diffusers',
         files: [],
@@ -59,7 +50,26 @@ const MODEL_MANIFESTS = {
         estimatedBytes: 11900 * 1024 * 1024,
         quant: 'fp8_e4m3',
         hfRepo: 'black-forest-labs/FLUX.1-schnell',
-        gated: false,
+        files: [],
+    },
+    'qwen3-tts-1.7b-voicedesign': {
+        id: 'qwen3-tts-1.7b-voicedesign',
+        name: 'Qwen3-TTS 1.7B VoiceDesign',
+        family: 'tts',
+        modality: 'audio',
+        estimatedBytes: 4200 * 1024 * 1024,
+        quant: 'bf16',
+        hfRepo: 'Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign',
+        files: [],
+    },
+    'triposplat': {
+        id: 'triposplat',
+        name: 'TripoSplat (Image to 3D Gaussian Splat)',
+        family: 'triposplat',
+        modality: 'scene3d',
+        estimatedBytes: 4150 * 1024 * 1024,
+        quant: 'fp16',
+        hfRepo: 'VAST-AI/TripoSplat',
         files: [],
     },
 };
@@ -88,6 +98,7 @@ function defaultSearchDirs(extraDirs = []) {
         add(path.join(home, 'models'));
         add(path.join(home, 'projects', 'brodiffusion', 'weights'));
         add(path.join(home, 'projects', 'brolm', 'weights'));
+        add(path.join(home, 'projects', 'brovisionml', 'weights'));
     }
     return dirs;
 }
@@ -186,11 +197,13 @@ class ModelStore {
                     if (found.has(id)) continue;
                     const manifest = this.manifests[id] || null;
                     const sampleHeader = inspectWeightHeader(weightFiles[0].path);
+                    const fam = manifest ? manifest.family : inferFamily(id, weightFiles);
+                    const mod = manifest ? manifest.modality : inferModality(fam);
                     found.set(id, {
                         id,
                         name: manifest ? manifest.name : id,
-                        family: manifest ? manifest.family : inferFamily(id, weightFiles),
-                        modality: manifest ? manifest.modality : 'image',
+                        family: fam,
+                        modality: mod,
                         path: full,
                         bytes: totalBytes,
                         files: weightFiles.length,
@@ -203,11 +216,12 @@ class ModelStore {
                     if (found.has(id)) continue;
                     const st = fs.statSync(full);
                     const hdr = inspectWeightHeader(full);
+                    const fam = inferFamily(id, [{ rel: ent.name }]);
                     found.set(id, {
                         id,
                         name: ent.name,
-                        family: inferFamily(id, [{ rel: ent.name }]),
-                        modality: 'image',
+                        family: fam,
+                        modality: inferModality(fam),
                         path: full,
                         bytes: st.size,
                         files: 1,
@@ -442,14 +456,29 @@ class ModelStore {
 
 function inferFamily(id, files) {
     const s = (id + ' ' + files.map((f) => f.rel).join(' ')).toLowerCase();
+    if (s.includes('qwen-image')) return 'qwen-image';
+    if (s.includes('triposplat')) return 'triposplat';
+    if (s.includes('qwen3-tts')) return 'tts';
+    if (s.includes('tts') || s.includes('omnivoice') || s.includes('kokoro')) return 'tts-other';
+    if (s.includes('asr') || s.includes('parakeet')) return 'asr';
+    if (s.includes('wan') || s.includes('ltx') || s.includes('hunyuan')) return 'video-dit';
+    if (s.includes('sana')) return 'sana';
     if (s.includes('flux')) return 'flux';
-    if (s.includes('pixart')) return 'dit-pixart';
-    if (s.includes('sana')) return 'dit-sana';
-    if (s.includes('wan') || s.includes('ltx')) return 'video-dit';
-    if (s.includes('sdxl')) return 'sdxl';
-    if (s.includes('lcm') || s.includes('sd15') || s.includes('unet')) return 'sd15';
-    if (s.includes('qwen') || s.includes('llama') || s.includes('t5')) return 'llm';
+    if (s.includes('krea')) return 'krea2';
+    if (s.includes('pixart')) return 'pixart';
+    if (s.includes('t5-xxl') || s.includes('umt5') || s.includes('clip')) return 'encoder';
+    if (s.includes('qwen') || s.includes('llama') || s.includes('gemma') || s.includes('mistral')) return 'llm';
+    if (s.includes('lcm') || s.includes('sd15') || s.includes('unet')) return 'sd15-legacy';
     return 'generic';
+}
+
+function inferModality(family) {
+    if (family === 'qwen-image' || family === 'sana' || family === 'flux' || family === 'krea2' || family === 'pixart' || family === 'sd15-legacy') return 'image';
+    if (family === 'video-dit') return 'clip';
+    if (family === 'tts') return 'audio';
+    if (family === 'triposplat') return 'scene3d';
+    if (family === 'llm') return 'text';
+    return 'data';
 }
 
 module.exports = {

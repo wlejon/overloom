@@ -109,6 +109,59 @@ async function main() {
         assert(res.results.grade_1 && res.results.grade_1.image.width === 256, 'hybrid output delivered cleanly');
         assert(res.results.critic_1 && res.results.critic_1.report.payload.score > 0.3, 'hybrid critic evaluated');
         console.log(`[ok] Hybrid Local+Remote execution passed (${res.metrics.totalElapsedMs}ms)`);
+
+        // 8. Hybrid Modern SOTA Image Model (remote Sana 600M -> local GPU Grade)
+        //    Simulates a thin client (e.g. Windows without local weights) connected to a GPU server.
+        const remoteCat = hub.catalogs.get(remoteId) || [];
+        if (remoteCat.some((m) => m.id === 'sana-600m' && m.installed)) {
+            const gImg = createStarterFlow('create-image');
+            gImg.setNodeParam('gen_1', 'model', 'sana-600m');
+            gImg.setNodeParam('gen_1', 'resolution', '512x512');
+            gImg.setNodeParam('gen_1', 'steps', 8);
+            gImg.setNodeParam('gen_1', 'seed', 42);
+            // Simulate local node having NO installed models so router auto-routes gen_1 to remote
+            // and grade_1 to local!
+            hub.router.setInstalledModels('local', []);
+            gImg.setNodePlacement('gen_1', { mode: 'auto', nodeId: null, deviceIndex: null });
+            gImg.setNodePlacement('grade_1', { mode: 'pin', nodeId: 'local', deviceIndex: 0 });
+
+            let previewCount = 0;
+            const unsubPrev = hub.onEvent((evt) => {
+                if (evt.type === 'node:preview') previewCount++;
+            });
+            const imgRes = await hub.runFlow(gImg);
+            unsubPrev();
+
+            assert(!imgRes.cancelled, 'hybrid Sana run completed');
+            assert(imgRes.routePlan.gen_1.nodeId === remoteId, `gen_1 must auto-route to remote (got ${imgRes.routePlan.gen_1.nodeId})`);
+            assert(imgRes.routePlan.grade_1.nodeId === 'local', 'grade_1 must stay local');
+            assert(imgRes.results.grade_1 && imgRes.results.grade_1.image.width === 512, 'hybrid Sana -> local GPU Grade produced 512x512 image');
+            const px = imgRes.results.grade_1.image.payload.rgba;
+            assert(px && px.length === 512 * 512 * 4, 'hybrid graded RGBA buffer valid');
+            let sum = 0;
+            for (let i = 0; i < px.length; i += 64) sum += px[i];
+            assert(sum > 0, 'hybrid Sana image is non-black');
+            console.log(`[ok] Hybrid Remote Sana 600M -> Local GPU Grade passed (${imgRes.metrics.totalElapsedMs}ms, ${previewCount} live previews)`);
+        } else {
+            console.log('[skip] sana-600m not installed on test host');
+        }
+
+        // 9. Remote Qwen3-TTS Neural Speech Synthesis
+        const ttsModel = remoteCat.find((m) => m.installed && m.id === 'qwen3-tts-0.6b-customvoice')
+            || remoteCat.find((m) => m.installed && m.id === 'qwen3-tts-1.7b-voicedesign');
+        if (ttsModel) {
+            const gTts = createStarterFlow('voice-speech');
+            gTts.setNodeParam('tts_1', 'model', ttsModel.id);
+            gTts.setNodeParam('tts_1', 'script', 'Overloom audio fabric online.');
+            gTts.setNodePlacement('tts_1', { mode: 'pin', nodeId: remoteId, deviceIndex: 0 });
+            const ttsRes = await hub.runFlow(gTts);
+            assert(!ttsRes.cancelled, 'remote Qwen3-TTS completed');
+            const aud = ttsRes.results.tts_1 && ttsRes.results.tts_1.audio;
+            assert(aud && aud.payload && aud.payload.samples && aud.payload.samples.length > 4000, 'remote Qwen3-TTS returned valid PCM audio');
+            console.log(`[ok] Remote ${ttsModel.id} synthesized ${aud.payload.samples.length} samples @ ${aud.payload.sampleRate}Hz (${ttsRes.metrics.totalElapsedMs}ms)`);
+        } else {
+            console.log('[skip] qwen3-tts not installed on test host');
+        }
     } finally {
         hub.close();
         await srv.close();
@@ -127,5 +180,5 @@ main().then(() => {
     _err = err;
     _done = true;
 });
-assert(waitUntil(() => _done, 60000), 'test_remote_server timed out');
+assert(waitUntil(() => _done, 180000), 'test_remote_server timed out');
 if (_err) assert(false, String(_err && _err.message ? _err.message : _err));

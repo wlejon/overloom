@@ -165,6 +165,11 @@ function startOverloomServer(options = {}) {
 
     wss.on('connection', (ws) => {
         let authed = !token;
+        console.log('[overloom-server] client connected');
+
+        ws.onclose = () => {
+            console.log('[overloom-server] client disconnected');
+        };
 
         ws.onmessage = async (ev) => {
             let msg;
@@ -279,6 +284,7 @@ function startOverloomServer(options = {}) {
 
                 if (method === 'runFlow') {
                     const { graph, runId, targetNodeIds, deviceMap, bypassCache, externalOutputs } = params || {};
+                    console.log(`[overloom-server] runFlow runId=${runId} targets=${JSON.stringify(targetNodeIds || 'all')}`);
                     const decodedExt = {};
                     if (externalOutputs) {
                         for (const [nid, portMap] of Object.entries(externalOutputs)) {
@@ -324,6 +330,7 @@ function startOverloomServer(options = {}) {
                         }
                     }
 
+                    console.log(`[overloom-server] runFlow done runId=${runId} elapsed=${execRes.metrics && execRes.metrics.totalElapsedMs}ms`);
                     sendJson(ws, {
                         kind: 'response',
                         reqId,
@@ -342,11 +349,13 @@ function startOverloomServer(options = {}) {
 
                 throw new Error(`Unknown server RPC method: ${method}`);
             } catch (err) {
+                const errMsg = err ? String(err.message || err) : 'Server execution error';
+                console.error(`[overloom-server] RPC error (${method}): ${errMsg}`);
                 sendJson(ws, {
                     kind: 'response',
                     reqId,
                     ok: false,
-                    error: err ? String(err.message || err) : 'Server execution error',
+                    error: errMsg,
                 });
             }
         };

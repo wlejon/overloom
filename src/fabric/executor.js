@@ -82,11 +82,20 @@ class FlowExecutor {
             : null;
         const deviceMap = opts.deviceMap || {}; // nodeId -> deviceIndex
         const preloadedOutputs = opts.externalOutputs || {}; // nodeId -> { port: MediaValue }
+        const preloadedSet = new Set(Object.keys(preloadedOutputs));
+        const preloadedHashes = {};
+        for (const [nid, portMap] of Object.entries(preloadedOutputs)) {
+            const sig = {};
+            for (const [pname, mv] of Object.entries(portMap || {})) {
+                sig[pname] = (mv && mv.contentHash) ? mv.contentHash : `${nid}:${pname}:${Date.now()}`;
+            }
+            preloadedHashes[nid] = hashObject(sig);
+        }
 
         const bpVersions = {};
         for (const bp of this.registry.list()) bpVersions[bp.id] = bp.version || '1';
-        const execKeys = graph.computeExecutionKeys(bpVersions, opts.weightHashes || {}, targetIds);
-        const order = graph.topoSort(targetIds);
+        const execKeys = graph.computeExecutionKeys(bpVersions, opts.weightHashes || {}, targetIds, preloadedSet, preloadedHashes);
+        const order = graph.topoSort(targetIds, preloadedSet);
 
         const results = new Map(); // nodeId -> { [portName]: MediaValue }
         const metrics = {

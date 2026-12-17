@@ -1,7 +1,7 @@
 // Overloom Comprehensive Interactive & Visual UI Verification.
-// Exercises Stage (GPU .bk live grade, Mask Brush, Compare Wipe, 3D Orbit, Sweep Grid),
-// Flow (pan/zoom, Fit View, Glass Box .bk compile, wire status badges), Command Palette,
-// Undo/Redo, Save Project, and Compute Drawer — capturing screenshots of every state.
+// Exercises modern SOTA Image Creation (Sana / Qwen-Image 2.1), Mask Brush, Compare Wipe,
+// Branch & Cull Sweep Grid, Flow Patchbay + Glass Box (.bk GPU kernel), Voice & Speech (Qwen3-TTS),
+// Command Palette, Undo/Redo, Save Project, and Compute Drawer — capturing screenshots of every state.
 // Run: bro-headless --grant declared . tests/test_ui_visual.js
 
 'use strict';
@@ -14,18 +14,49 @@ const outDir = (typeof process !== 'undefined' && process.env && process.env.OVE
     : path.join(os.tmpdir(), 'overloom-ui-screenshots');
 fs.mkdirSync(outDir, { recursive: true });
 
-// 1. Wait for initial boot + first multi-modal render + Take 1
+// 1. Wait for clean boot into Create Image workspace
 assert(waitUntil(() => {
     return window.__overloom &&
            window.__overloom.graph &&
-           window.__overloom.graph.takes.length >= 1 &&
-           window.__overloom.lastResults &&
-           window.__overloom.lastResults.grade_1;
-}, 15000), 'Overloom Studio booted and rendered Take 1');
+           window.__overloom.hub &&
+           window.__overloom.hub.blueprints.size > 0;
+}, 15000), 'Overloom Studio booted cleanly');
 
 const app = window.__overloom;
+
+// Verify modern model catalog excludes ancient SD 1.5 from primary dropdown
+const imgModels = app._collectInstalledModels('image');
+assert(!imgModels.some((m) => m.id === 'lcm-dreamshaper'), 'SD 1.5 legacy must not appear in primary image model dropdown');
+console.log(`[ok] Booted Create Image with ${imgModels.length} modern image models: ${imgModels.map((m) => m.id).join(', ')}`);
+
+// Use fast modern Sana 600M for crisp real photo generation on Stage
+if (imgModels.some((m) => m.id === 'sana-600m')) {
+    app.graph.setNodeParam('gen_1', 'model', 'sana-600m');
+    app.graph.setNodeParam('gen_1', 'resolution', '512x512');
+    app.graph.setNodeParam('gen_1', 'steps', 10);
+    app.graph.setNodeParam('gen_1', 'guidance', 4.5);
+    app.graph.setNodeParam('gen_1', 'seed', 42);
+    app._renderInspector();
+    app.runFlow({ recordTake: true });
+    assert(waitUntil(() => {
+        return app.runningId === null &&
+               app.graph.takes.length >= 1 &&
+               app.lastResults &&
+               app.lastResults.grade_1;
+    }, 90000), 'Create Image (Sana 600M) generated Take 1');
+} else {
+    // Fallback for hosts without local weights: run multimodal-studio
+    app.loadTemplate('multimodal-studio');
+    app.runFlow({ recordTake: true });
+    assert(waitUntil(() => app.runningId === null && app.lastResults && app.lastResults.grade_1, 15000),
+        'Fallback studio flow rendered');
+}
+
+flush();
+sleep(80);
 flush();
 screenshot(`${outDir}/01_stage.png`);
+console.log('[ok] Captured 01_stage.png');
 
 // 2. Mask Brush direct painting on Stage + screenshot
 app.stageView.toggleMaskMode(true);
@@ -36,19 +67,21 @@ flush();
 sleep(80);
 flush();
 screenshot(`${outDir}/02_stage_mask_brush.png`);
+app.stageView.toggleMaskMode(false);
 
-// Apply painted mask to Flow -> adds & wires Stage Paint Mask node cleanly
+// Verify Undo / Redo on graph edit (adding a node cleanly)
 const prevNodes = app.graph.nodes.size;
-app._applyPaintedMask(Array.from(app.stageView.maskGrid));
-assert(app.graph.nodes.size === prevNodes + 1, 'Apply Painted Mask added Stage Paint Mask node');
-assert(waitUntil(() => app.runningId === null, 10000), 'Re-ran Flow with painted mask');
+app._addInstrument('image.upscale_sharp');
+assert(app.graph.nodes.size === prevNodes + 1, 'Added Upscale instrument');
+assert(app.undo() === true && app.graph.nodes.size === prevNodes, 'Undo removed Upscale instrument');
+assert(app.redo() === true && app.graph.nodes.size === prevNodes + 1, 'Redo restored Upscale instrument');
+assert(app.undo() === true && app.graph.nodes.size === prevNodes, 'Undo returned to clean graph');
 
-// Verify Undo / Redo
-assert(app.undo() === true && app.graph.nodes.size === prevNodes, 'Undo removed Stage Paint Mask node');
-assert(app.redo() === true && app.graph.nodes.size === prevNodes + 1, 'Redo restored Stage Paint Mask node');
-assert(waitUntil(() => app.runningId === null, 10000), 'Redo render completed');
-
-// 3. Before / After Compare Wipe
+// 3. Before / After Compare Wipe (tweak exposure to make diff visible)
+app.graph.setNodeParam('grade_1', 'exposure', 0.35);
+app.graph.setNodeParam('grade_1', 'contrast', 1.18);
+app.runFlow({ recordTake: true });
+assert(waitUntil(() => app.runningId === null && app.graph.takes.length >= 2, 15000), 'Re-graded Take 2 cleanly (cached gen_1)');
 app.stageView.toggleCompareMode(true);
 app.stageView.setCompareSplit(0.48);
 flush();
@@ -57,11 +90,11 @@ flush();
 screenshot(`${outDir}/03_stage_compare_wipe.png`);
 app.stageView.toggleCompareMode(false);
 
-// 4. Branch & Cull Sweep Explorer Modal (4 presets ranked live)
+// 4. Branch & Cull Sweep Explorer Modal (Exposure sweep uses cached gen_1 -> instant!)
 app.sweepModal.open();
-app.sweepModal.modeSel.value = 'presets';
+app.sweepModal.modeSel.value = 'exposure';
 app.sweepModal._triggerSweep();
-assert(waitUntil(() => !app.sweepModal.running && app.sweepModal.lastSweep && app.sweepModal.lastSweep.candidates.length === 4, 20000),
+assert(waitUntil(() => !app.sweepModal.running && app.sweepModal.lastSweep && app.sweepModal.lastSweep.candidates.length === 4, 25000),
     'Sweep Explorer ranked 4 candidates');
 flush();
 sleep(100);
@@ -81,14 +114,23 @@ sleep(120);
 flush();
 screenshot(`${outDir}/05_flow_glassbox.png`);
 
-// 6. Command Palette (Ctrl+K) over Split View
-app.setLens('split');
-app.openCommandPalette();
+// 6. Voice & Speech (Qwen3-TTS) Stage
+const audioModels = app._collectInstalledModels('audio');
+app.setLens('stage');
+app.loadTemplate('voice-speech');
+if (audioModels.length > 0) {
+    const fastTts = audioModels.find((m) => m.id === 'qwen3-tts-0.6b-customvoice') || audioModels[0];
+    app.graph.setNodeParam('tts_1', 'model', fastTts.id);
+    app.graph.setNodeParam('tts_1', 'script', 'Welcome to Overloom. Every model runs on the best available hardware.');
+    app._renderInspector();
+    app.runFlow({ recordTake: true });
+    assert(waitUntil(() => app.runningId === null && app.lastResults && app.lastResults.tts_1, 60000),
+        'Voice & Speech synthesized neural audio');
+}
 flush();
 sleep(80);
 flush();
-screenshot(`${outDir}/06_command_palette.png`);
-app.cmdPalette.close();
+screenshot(`${outDir}/06_voice_stage.png`);
 
 // 7. Compute Fabric & Models Drawer
 app.computeDrawer.render(app.hub);

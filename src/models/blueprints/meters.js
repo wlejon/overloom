@@ -289,4 +289,6 @@ module.exports = {
     CLIP_BLUEPRINT,
     imageStats,
     cosine,
+    loadClap,
+    clapDir,
 };

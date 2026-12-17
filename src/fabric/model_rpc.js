@@ -9,6 +9,7 @@
 //   unlinkModel   { path }                  -> { catalog }
 //   provisionModel { modelIdOrSpec, jobId? } (a catalog id) -> { provisioned, catalog }
 //   describeControls { model }              -> { pack, variant } its control pack (models/packs.js)
+//   soundsLike    { samples, sampleRate, asked? } -> the styles CLAP hears in music (models/sounds_like.js)
 
 'use strict';
 
@@ -64,6 +65,8 @@ async function handleModelCall(store, method, params, emit, nodeId) {
         return { catalog: store.listCatalog() };
     case 'describeControls':
         return require('../models/packs.js').describeControlsFor(store, String(params.model || ''));
+    case 'soundsLike':
+        return require('../models/sounds_like.js').soundsLike(store, params);
     default:
         return undefined;
     }

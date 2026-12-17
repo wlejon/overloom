@@ -5,6 +5,13 @@
 
 const { drawRgbaTo2DCanvas } = require('../gpu_viewport.js');
 const { escapeHtml, formatDuration } = require('../ui_util.js');
+const { soundsLikeLine } = require('../../models/sounds_like.js');
+
+function ordinal(n) {
+    const teen = n % 100 >= 11 && n % 100 <= 13;
+    const suffix = teen ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th');
+    return `${n}${suffix}`;
+}
 
 class TakesStrip {
     constructor(rootEl, callbacks = {}) {
@@ -39,6 +46,14 @@ class TakesStrip {
                 if (out && out.kind === 'audio') {
                     g.className = 'take-glyph';
                     g.textContent = '♪';
+                    // What it sounds like, under the note (a kept piece of music, sounds_like.js).
+                    const heard = take.metrics && take.metrics.soundsLike ? soundsLikeLine(take.metrics.soundsLike) : '';
+                    if (heard) {
+                        const h = document.createElement('span');
+                        h.className = 'take-heard';
+                        h.textContent = heard;
+                        g.appendChild(h);
+                    }
                 } else {
                     // Kept settings only (an opened project): picking it runs it again.
                     g.className = 'take-glyph take-glyph-rerun';
@@ -74,6 +89,11 @@ function describeTake(take, out) {
     const mm = String(when.getMinutes()).padStart(2, '0');
     const parts = [`${take.label} · ${hh}:${mm}`];
     if (out && out.where) parts.push(`ran on ${out.where}`);
+    const s = take.metrics && take.metrics.soundsLike;
+    if (s) {
+        parts.push(`CLAP hears: ${s.top.map((t) => `${t.name} ${t.sim.toFixed(2)}`).join(', ')}`);
+        if (s.asked) parts.push(`asked for ${s.asked.name}: ${s.asked.rank === 1 ? 'its best match' : `${ordinal(s.asked.rank)} of the styles`}`);
+    }
     if (!out) parts.push('output not kept (opened from a file); picking it runs it again');
     return parts.join('\n');
 }

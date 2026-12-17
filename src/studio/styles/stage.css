@@ -484,6 +484,8 @@
     font-size: 22px;
     color: var(--ink-muted);
 }
+.take-glyph:has(.take-heard) { flex-direction: column; gap: 1px; padding-bottom: 20px; }
+.take-heard { font-size: 10px; color: var(--ink-dim); max-width: 100%; padding: 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .take-meta {
     position: absolute;
     left: 0;

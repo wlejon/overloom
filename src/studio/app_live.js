@@ -32,6 +32,18 @@ const live = {
         this.session.outputs.set(take.id, output);
         this.stageView.renderTakes(this.graph, this.session.outputs);
         this.toast(`Kept ${Math.round(a.durationSec)} s as a take`, { kind: 'ok' });
+        // What it sounds like, measured in the local worker (CLAP, models/sounds_like.js);
+        // with no CLAP on this machine the take just has no "like ...".
+        const n = a.samples.length;
+        const mono = new Float32Array(n);
+        for (let i = 0; i < n; i++) mono[i] = a.right ? 0.5 * (a.samples[i] + a.right[i]) : a.samples[i];
+        // The tag it was made under: a pad's blend reads "jazz trio 62%".
+        const asked = name === 'Live' ? '' : name.replace(/\s*\d+%$/, '');
+        this.hub.local.call('soundsLike', { samples: mono, sampleRate: a.sampleRate, asked }).then((s) => {
+            if (!s || !this.graph.takes.includes(take)) return;
+            take.metrics.soundsLike = s;
+            this.stageView.renderTakes(this.graph, this.session.outputs);
+        }, () => {});
         return take;
     },
 

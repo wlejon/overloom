@@ -39,6 +39,7 @@ class Inspector {
             addModel: (opts) => this.app.openAddModel(opts),
             describeControls: (model) => this.app.describeModelControls(model),
             rerender: () => this.render(),
+            upstreamLabel: (node, port) => this.app.upstreamLabel(node, port),
             foldState: this.foldState,
         };
     }

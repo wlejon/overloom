@@ -8,7 +8,7 @@
 
 const { formatClock, escapeHtml } = require('../ui_util.js');
 
-const CHUNK_SECONDS = 10;
+const DEFAULT_CHUNK_SECONDS = 10;
 const LANE_BEFORE = 20;
 const LANE_AFTER = 40;
 
@@ -42,6 +42,7 @@ class LiveDeck {
                     <span class="live-status"></span>
                 </div>
                 <div class="live-hint">Change the style or a knob while it plays: the lane shows when it will be heard.</div>
+                <div class="stage-panels"></div>
             </div>`;
         const q = (s) => this.root.querySelector(s);
         this.dot = q('.live-dot');
@@ -54,6 +55,7 @@ class LiveDeck {
         this.playBtn = q('.live-play');
         this.meter = q('.live-meter-fill');
         this.statusEl = q('.live-status');
+        this.panels = q('.stage-panels'); // the flow's published widgets (app_live.js)
         this.playBtn.addEventListener('click', () => this._cb(this.playing ? 'onStop' : 'onPlay'));
         q('.live-volume input').addEventListener('input', (e) => this._cb('onVolume', parseFloat(e.target.value)));
         if (typeof ResizeObserver === 'function') new ResizeObserver(() => this._drawLane()).observe(this.laneWrap);
@@ -109,10 +111,15 @@ class LiveDeck {
         this._drawLane();
     }
 
+    /** How long one of the stream's parts is (its state says; 10 s before it does). */
+    _chunkSeconds() {
+        return (this.state && this.state.chunkSeconds) || DEFAULT_CHUNK_SECONDS;
+    }
+
     _renderText() {
         const s = this.state;
         if (!s || this.status !== 'playing') return;
-        const playing = this.history.get(Math.floor(this.playheadSec / CHUNK_SECONDS));
+        const playing = this.history.get(Math.floor(this.playheadSec / this._chunkSeconds()));
         this.nowEl.textContent = (playing && playing.tag) || s.tag || '';
         const next = (s.planned || []).filter((p) => p.seconds > this.playheadSec).sort((a, b) => a.seconds - b.seconds)[0];
         if (next) {
@@ -135,13 +142,14 @@ class LiveDeck {
         g.fillRect(0, 0, w, h);
         const t0 = this.playheadSec - LANE_BEFORE, t1 = this.playheadSec + LANE_AFTER;
         const x = (t) => (t - t0) / (t1 - t0) * w;
-        const first = Math.max(0, Math.floor(t0 / CHUNK_SECONDS)), last = Math.ceil(t1 / CHUNK_SECONDS);
+        const cs = this._chunkSeconds();
+        const first = Math.max(0, Math.floor(t0 / cs)), last = Math.ceil(t1 / cs);
         g.font = '11px sans-serif';
         for (let k = first; k <= last; k++) {
             const c = this.history.get(k);
             if (!c) continue;
-            const a = x(k * CHUNK_SECONDS), b = x((k + 1) * CHUNK_SECONDS);
-            const past = (k + 1) * CHUNK_SECONDS <= this.playheadSec;
+            const a = x(k * cs), b = x((k + 1) * cs);
+            const past = (k + 1) * cs <= this.playheadSec;
             g.fillStyle = `hsla(${hueOf(c.tag || '')}, 55%, ${past ? 28 : 42}%, 1)`;
             g.fillRect(a + 1, 14, b - a - 2, h - 22);
             if (c.change) { g.fillStyle = '#f59e0b'; g.fillRect(a, 10, 2, h - 14); }

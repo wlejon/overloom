@@ -357,6 +357,29 @@ async function vectorNodes(store, root) {
     assert(canConnectPorts(reg.get('vector.mix').outputs[0], tts).ok, 'a mix wires into the speech step\'s voice');
     assert(!canConnectPorts({ modality: 'vector', space: 'qwen-tts.language' }, tts).ok, 'a language row does not');
 
+    // The corner pad: bilinear weights over the wired corners; row norms carried through convex blends.
+    const corner = (vals, norms, label) => createVector('yue2.tags', vals, { rowNorms: norms, label });
+    const ca = corner([1, 0, 0, 0], [1, 1], 'lo-fi hip hop, dusty drums'), cb = corner([0, 1, 0, 0], [3, 1], 'synthwave');
+    const cc = corner([0, 0, 1, 0], [1, 5], 'ambient'), cd = corner([0, 0, 0, 1], [1, 1], 'jazz');
+    const centre = (await run('vector.pad', { puck: { x: 0.5, y: 0.5 } }, { a: ca, b: cb, c: cc, d: cd })).vector;
+    eq([centre.space, centre.payload.values, centre.payload.rowNorms], ['yue2.tags', [0.25, 0.25, 0.25, 0.25], [1.5, 2]], 'the centre is a quarter of each, norms too');
+    const edge = (await run('vector.pad', { puck: { x: 0.5, y: 0 } }, { a: ca, b: cb, c: cc, d: cd })).vector;
+    eq([edge.payload.values, edge.payload.label], [[0.5, 0.5, 0, 0], 'lo-fi hip hop 50% · synthwave 50%'], 'the top edge\'s middle is half of its two corners, named by first phrase');
+    const two = (await run('vector.pad', { puck: { x: 0, y: 0.5 } }, { a: ca, b: cb })).vector;
+    eq(two.payload.values, [1, 0, 0, 0], 'an unwired corner gives its share to the wired ones');
+    const mixed = (await run('vector.mix', { amount: 0.5 }, { a: ca, b: cb })).vector;
+    eq(mixed.payload.rowNorms, [2, 1], 'a mix blends row norms');
+    assert(!(await run('vector.sum', { weightA: 1, weightB: -1 }, { a: ca, b: cb })).vector.payload.rowNorms, 'a sum is no blend: it carries none');
+    let padRefused = '';
+    try { await run('vector.pad', { puck: { x: 0.5, y: 0.5 } }, { a: ca, b: mean }); } catch (e) { padRefused = e.message; }
+    assert(/yue2.tags.*qwen-tts.xvector/.test(padRefused), `the pad refuses two spaces: ${padRefused}`);
+    const { tagEmbedsOf } = require('../src/models/blueprints/live_music.js');
+    const block = new Float32Array(12 * 2048).fill(0.5);
+    const shell = createVector('yue2.tags', block, { rowNorms: new Array(12).fill(64) });
+    const scaled = tagEmbedsOf(shell);
+    assert(Math.abs(Math.hypot(...scaled.subarray(0, 2048)) - 64) < 1e-3, 'YuE2 gets each tag row back on its blended norm');
+    assert(tagEmbedsOf(mean) === null, 'a vector of another size is not a tags block');
+
     const wav = path.join(root, 'tone.wav');
     const tone = new Float32Array(1600).map((_, i) => 0.5 * Math.sin(i / 5));
     fs.writeFileSync(wav, encodeWav16(tone, 16000, 1));

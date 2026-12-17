@@ -99,10 +99,27 @@ function isMediaValue(v) {
  * vector names the space it understands. The values are a plain array, so a
  * vector crosses to a Worker or a server as it is.
  */
+// A vector may carry `rowNorms`: the norms of its equal rows, for a space whose
+// consumer keeps each row on a shell (YuE2's tag slots). A convex blend of such
+// vectors carries the same blend of their norms (blendedRowNorms), since the
+// blend itself comes out shorter than what it was made from.
 function createVector(space, values, meta = {}) {
     const arr = Array.from(values, Number);
-    return createMediaValue('vector', { values: arr, dim: arr.length, label: meta.label || '' },
-        Object.assign({}, meta, { space }));
+    const payload = { values: arr, dim: arr.length, label: meta.label || '' };
+    if (Array.isArray(meta.rowNorms)) payload.rowNorms = meta.rowNorms.slice();
+    const rest = Object.assign({}, meta);
+    delete rest.rowNorms;
+    return createMediaValue('vector', payload, Object.assign(rest, { space }));
+}
+
+/** The weighted blend of vectors' rowNorms, or null unless every one has them. */
+function blendedRowNorms(vectors, weights) {
+    const norms = vectors.map((v) => v && v.payload && v.payload.rowNorms);
+    if (!norms.length || norms.some((n) => !Array.isArray(n) || n.length !== norms[0].length)) return null;
+    let total = 0;
+    for (const w of weights) total += Math.abs(w);
+    if (total <= 0) return null;
+    return norms[0].map((_, r) => norms.reduce((s, n, i) => s + Math.abs(weights[i]) * n[r], 0) / total);
 }
 
 /** A vector value's numbers as a Float32Array, checked against `space` (when given). */
@@ -126,4 +143,5 @@ module.exports = {
     isMediaValue,
     createVector,
     vectorValues,
+    blendedRowNorms,
 };

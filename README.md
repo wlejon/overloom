@@ -62,6 +62,7 @@ Click the workspace name at the top left (or press `W`) to choose what to make. 
 - **Directed Image**: give a short idea; a language model writes the full art direction and the image follows.
 - **Image to 3D**: describe an object; it is pictured, cut out of its backdrop and rebuilt as a 3D Gaussian splat you can orbit on the Stage and export as `.ply` (TripoSplat).
 - **Endless Music**: music that never ends and goes where you steer it (YuE2, with its VAE beside it). **Play** starts it; type another style and press **Steer** (or `Ctrl+Enter`, or pause typing) and the Stage shows which part will be in the new style and when it is heard; the **Feel** sliders (energy, mood, acoustic to electronic, how full the band is, warmth, groove) change it as it plays. **Vary** starts a different piece.
+- **Music Pad**: four styles on the corners of a pad on the Stage. Drag the puck between them while the music plays and it moves there within a few seconds (each style is YuE2's own embedding of its words, blended by where the puck is). Rename a corner in the inspector to change what it plays.
 
 ![Create Image](docs/screenshots/create-image.png)
 
@@ -96,6 +97,9 @@ Some steps pass a **vector** rather than media: a point in a model's own space, 
 - **Designed Voice** picks a voice from the voice map, with emotion and masculine/feminine.
 - **Mix** finds a point between two vectors, and past either end. **Weighted Sum** adds a direction, takes one away, or scales.
 - The speech step's **Voice** input speaks with whatever voice is wired to it. For example, mixing two cloned voices halfway gives a speaker between them.
+- **Corner Pad** blends four vectors of one space by where its puck is: a quarter of each in the middle, all of one in its corner. A flow can publish it to the Stage, drawn large, like Music Pad does; it works for voices as well as music.
+- **Music Tags** turns words into YuE2's tag embedding; wired into the endless music step's **Tags** input, it steers the music in place of the style text. Unwire it and the music goes back to the text.
+- Wiring or unwiring a step that feeds a playing live step steers it, as an edit does.
 
 ### Projects and export
 

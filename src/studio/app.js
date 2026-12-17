@@ -18,6 +18,7 @@ const { Inspector } = require('./inspector/inspector.js');
 const { ConnectionManager } = require('./connections.js');
 const { RunController } = require('./run_controller.js');
 const { LiveController } = require('./live/live_controller.js');
+const { installLive } = require('./app_live.js');
 const { Toasts } = require('./toasts.js');
 const { WORKSPACES, getWorkspace, workspaceReadiness, WorkspaceLauncher } = require('./workspaces.js');
 const { captureOutput, primaryValue, upstreamImage } = require('./outputs.js');
@@ -351,7 +352,7 @@ class OverloomApp {
     }
 
     _newSession(id) {
-        const mod = id === 'voice-speech' ? 'audio' : id === 'endless-music' ? 'music' : 'image';
+        const mod = id === 'voice-speech' ? 'audio' : (id === 'endless-music' || id === 'music-pad') ? 'music' : 'image';
         const best = id === 'edit-image' ? 'qwen-image-2.1' : this._pickBestModel(mod);
         const graph = createStarterFlow(id, best);
         this._syncBestAvailableModels(graph);
@@ -444,6 +445,7 @@ class OverloomApp {
         // A live workspace with its models shows its deck, ready to play.
         if (needs.missing.length === 0 && this.live.liveNodeOf(this.graph)) {
             this.stageView.presentLive({ chips: needs.where });
+            this._renderStagePanels();
             this._renderRunButton();
             return;
         }
@@ -486,6 +488,8 @@ class OverloomApp {
         this._pushUndo(coalesce ? `${node.id}.${key}` : null);
         node.params[key] = value;
         this.live.edited(this.graph, node, value);
+        // Published widgets name what feeds them (a pad's corners): a renamed source renames them.
+        if (typeof value === 'string' && this.stageView.stageMode === 'live' && (this.graph.stage.panels || []).length) this._renderStagePanels();
         if (!fromDock) this._bindPromptDock();
         if (key === 'model') this.inspector.subEl.textContent = this.workspaceStatusLine();
         if (live) this._scheduleLiveRefresh(node);
@@ -542,36 +546,6 @@ class OverloomApp {
             return this.toggleLive(true);
         }
         return this.runs.run(this.graph, { recordTake, takeLabel, bypassCache, quiet });
-    }
-
-    /** Start or stop this workspace's live step (on: true / false, or toggle). */
-    toggleLive(on = null) {
-        const playing = this.live.isPlaying(this.graph);
-        const want = on === null ? !playing : Boolean(on);
-        this.stageView.presentLive();
-        if (want && !playing) return this.live.start(this.graph);
-        if (!want && playing) return this.live.stop();
-        return null;
-    }
-
-    /** The machine that has model `modelId` (this one when none, or no model). */
-    _machineForModel(modelId) {
-        const hit = modelId ? this.collectInstalledModels(null).find((m) => m.id === modelId) : null;
-        return hit ? hit.nodeId : 'local';
-    }
-
-    _renderRunButton(liveStatus = null) {
-        if (this.live.liveNodeOf(this.graph)) {
-            const playing = liveStatus ? (liveStatus === 'starting' || liveStatus === 'playing') : this.live.isPlaying(this.graph);
-            this.runBtn.textContent = playing ? 'Stop' : 'Play';
-            this.runBtn.classList.toggle('running', playing);
-            this.stageView.promptDock.setActionLabel(playing ? 'Steer' : 'Play');
-            return;
-        }
-        this.stageView.promptDock.setActionLabel(null);
-        const run = this.runs.running;
-        this.runBtn.textContent = run ? 'Cancel' : 'Run';
-        this.runBtn.classList.toggle('running', Boolean(run));
     }
 
     /** A new seed for every seeded step, then a recorded run. */
@@ -877,6 +851,7 @@ function hostOf(url) {
 }
 
 installCommands(OverloomApp, { WORKSPACES });
+installLive(OverloomApp);
 
 window.addEventListener('DOMContentLoaded', () => {
     const app = new OverloomApp();

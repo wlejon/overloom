@@ -5,6 +5,7 @@
 //   vector.voice         a voice from the qwen-tts voice map, with emotion and masculine/feminine
 //   vector.mix           a point between two vectors
 //   vector.sum           a weighted sum: add a direction, subtract one, scale
+//   vector.pad           four corners and a puck: their bilinear blend (a Stage widget)
 //
 // A vector's space says what its numbers mean (ir/types.js createVector); the
 // ops keep their inputs' space and refuse to mix two different ones.
@@ -12,7 +13,7 @@
 'use strict';
 
 const fs = require('fs');
-const { createMediaValue, createVector, vectorValues } = require('../../ir/types.js');
+const { createMediaValue, createVector, vectorValues, blendedRowNorms } = require('../../ir/types.js');
 const { openPack, installPack } = require('../packs.js');
 const { designedVoice, loadQwenTts, XVECTOR_SPACE } = require('../families/qwen_tts.js');
 
@@ -134,7 +135,64 @@ const MIX_BLUEPRINT = {
         const t = Number(ctx.params.amount ?? 0.5);
         const out = new Float32Array(a.length);
         for (let i = 0; i < a.length; i++) out[i] = a[i] + t * (b[i] - a[i]);
-        return { vector: createVector(space, out, { label: `mix ${t}` }) };
+        const rowNorms = blendedRowNorms([ctx.inputs.a, ctx.inputs.b], [1 - t, t]);
+        return { vector: createVector(space, out, { label: `mix ${t}`, rowNorms }) };
+    },
+};
+
+// The pad's corners, in the order its puck weights them: bilinear, so the
+// centre is a quarter of each, an edge's midpoint half of its two corners and a
+// corner all of itself. A corner left unwired gives its share to the others.
+const PAD_CORNERS = [
+    { name: 'a', label: 'Top left', at: (x, y) => (1 - x) * (1 - y) },
+    { name: 'b', label: 'Top right', at: (x, y) => x * (1 - y) },
+    { name: 'c', label: 'Bottom left', at: (x, y) => (1 - x) * y },
+    { name: 'd', label: 'Bottom right', at: (x, y) => x * y },
+];
+
+/** The pad's weights at puck {x, y} (0..1, y down), over the wired corners. */
+function padWeights(puck, wired) {
+    const x = Math.max(0, Math.min(1, Number(puck && puck.x))), y = Math.max(0, Math.min(1, Number(puck && puck.y)));
+    const w = PAD_CORNERS.map((c, i) => (wired[i] ? c.at(Number.isFinite(x) ? x : 0.5, Number.isFinite(y) ? y : 0.5) : 0));
+    const total = w.reduce((s, v) => s + v, 0);
+    if (total <= 1e-9) {
+        const n = wired.filter(Boolean).length;
+        return wired.map((on) => (on ? 1 / n : 0));
+    }
+    return w.map((v) => v / total);
+}
+
+const PAD_BLUEPRINT = {
+    id: 'vector.pad',
+    version: '1.0.0',
+    title: 'Corner Pad',
+    category: 'Vectors',
+    kind: 'deterministic',
+    preferLocal: true,
+    modality: 'vector',
+    description: 'Four vectors on the corners of a square and a puck whose position is their blend: drag it on the Stage.',
+    inputs: PAD_CORNERS.map((c, i) => ({ name: c.name, label: c.label, modality: 'vector', optional: i >= 2 })),
+    outputs: [{ name: 'vector', label: 'Blend', modality: 'vector' }],
+    params: [{ key: 'puck', label: 'Puck', type: 'pad', default: { x: 0.5, y: 0.5 }, corners: PAD_CORNERS.map((c) => c.name) }],
+    async run(ctx) {
+        const ins = PAD_CORNERS.map((c) => ctx.inputs[c.name] || null);
+        const wired = ins.map(Boolean);
+        const first = ins.find(Boolean);
+        if (!first) throw new Error('Wire at least two corners of the pad.');
+        const w = padWeights(ctx.params.puck, wired);
+        let space = '*', out = null;
+        for (let i = 0; i < ins.length; i++) {
+            if (!ins[i]) continue;
+            const [, v, s] = sameSpace(first, ins[i]); // refuses mixed spaces and sizes
+            if (s !== '*') space = s;
+            if (!out) out = new Float32Array(v.length);
+            for (let j = 0; j < v.length; j++) out[j] += w[i] * v[j];
+        }
+        const used = ins.map((v, i) => (v ? i : -1)).filter((i) => i >= 0);
+        const rowNorms = blendedRowNorms(used.map((i) => ins[i]), used.map((i) => w[i]));
+        const label = used.filter((i) => w[i] >= 0.05).sort((p, q) => w[q] - w[p])
+            .map((i) => `${String(ins[i].payload.label || PAD_CORNERS[i].label).split(',')[0].trim()} ${Math.round(w[i] * 100)}%`).join(' · ');
+        return { vector: createVector(space, out, { label, rowNorms }) };
     },
 };
 
@@ -175,4 +233,6 @@ module.exports = {
     VOICE_BLUEPRINT,
     MIX_BLUEPRINT,
     SUM_BLUEPRINT,
+    PAD_BLUEPRINT,
+    padWeights,
 };

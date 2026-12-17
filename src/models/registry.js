@@ -36,8 +36,9 @@ const {
     VOICE_BLUEPRINT,
     MIX_BLUEPRINT,
     SUM_BLUEPRINT,
+    PAD_BLUEPRINT,
 } = require('./blueprints/vectors.js');
-const { YUE2_ENDLESS_BLUEPRINT } = require('./blueprints/live_music.js');
+const { YUE2_ENDLESS_BLUEPRINT, MUSIC_TAGS_BLUEPRINT } = require('./blueprints/live_music.js');
 
 class BlueprintRegistry {
     constructor() {
@@ -106,6 +107,8 @@ function createDefaultRegistry() {
        .register(VOICE_BLUEPRINT)
        .register(MIX_BLUEPRINT)
        .register(SUM_BLUEPRINT)
+       .register(PAD_BLUEPRINT)
+       .register(MUSIC_TAGS_BLUEPRINT)
        .register(YUE2_ENDLESS_BLUEPRINT);
     return reg;
 }
@@ -194,6 +197,46 @@ function createStarterFlow(template = 'create-image', preferredModel = null) {
             { nodeId: nMusic.id, key: 'texture', label: 'Texture', advanced: true },
             { nodeId: nMusic.id, key: 'percussion', label: 'Percussion', advanced: true },
             { nodeId: nMusic.id, key: 'seed', label: 'Seed', advanced: true, hint: 'Taken when it starts.' },
+        ];
+        return g;
+    }
+
+    if (template === 'music-pad') {
+        const model = preferredModel || 'YuE2-3B';
+        const g = new FlowGraph({ name: 'Music Pad (YuE2)' });
+        const corners = [
+            ['a', 'lo-fi hip hop, dusty drums, mellow keys', 60, 40],
+            ['b', 'synthwave, analog synthesizer, driving bass', 60, 170],
+            ['c', 'ambient, warm pads, slow evolving texture', 60, 300],
+            ['d', 'jazz trio, upright bass, brushed drums, piano', 60, 430],
+        ];
+        for (const [port, text, x, y] of corners) {
+            g.addNode({ id: `tags_${port}`, blueprint: 'music.tags', title: 'Corner style', x, y, params: { model, text } });
+        }
+        const pad = g.addNode({ id: 'pad_1', blueprint: 'vector.pad', title: 'Corner Pad', x: 340, y: 220, params: { puck: { x: 0.5, y: 0.5 } } });
+        const music = g.addNode({
+            id: 'music_1',
+            blueprint: 'music.yue2_endless',
+            title: 'Endless Music',
+            x: 600, y: 200,
+            params: {
+                model, style: '', pace: 'quick', seed: 1,
+                energy: 0, density: 0, timbre: 0, groove: 0, valence: 0, electronic: 0, arrangement: 0, texture: 0, percussion: 0,
+            },
+        });
+        for (const [port] of corners) g.addEdge({ fromNode: `tags_${port}`, fromPort: 'tags', toNode: pad.id, toPort: port });
+        g.addEdge({ fromNode: pad.id, fromPort: 'vector', toNode: music.id, toPort: 'tags' });
+        g.stage.primaryNodeId = music.id;
+        g.stage.panels = [{ nodeId: pad.id, key: 'puck', label: 'Drag between the four styles' }];
+        g.promoted = [
+            { nodeId: music.id, key: 'model', label: 'Music model' },
+            ...corners.map(([port], i) => ({ nodeId: `tags_${port}`, key: 'text', label: ['Top left', 'Top right', 'Bottom left', 'Bottom right'][i] })),
+            { nodeId: music.id, key: 'energy', label: 'Energy', group: 'feel' },
+            { nodeId: music.id, key: 'valence', label: 'Melancholic ↔ uplifting', group: 'feel' },
+            { nodeId: music.id, key: 'density', label: 'Sparse ↔ full band', group: 'feel' },
+            { nodeId: music.id, key: 'groove', label: 'Drifting ↔ tight groove', group: 'feel' },
+            { nodeId: music.id, key: 'pace', label: 'Pace', advanced: true },
+            { nodeId: music.id, key: 'seed', label: 'Seed', advanced: true, hint: 'Taken when it starts.' },
         ];
         return g;
     }

@@ -1,0 +1,80 @@
+// Overloom Studio — the app's live side (installed on OverloomApp like app_commands.js):
+// playing a workspace's live step, the flow's published view on the Stage (its
+// panels), and the Run button's Play/Stop for a live workspace.
+
+'use strict';
+
+const { buildControl } = require('./inspector/controls.js');
+
+const live = {
+    /** Start or stop this workspace's live step (on: true / false, or toggle). */
+    toggleLive(on = null) {
+        const playing = this.live.isPlaying(this.graph);
+        const want = on === null ? !playing : Boolean(on);
+        this.stageView.presentLive();
+        this._renderStagePanels();
+        if (want && !playing) return this.live.start(this.graph);
+        if (!want && playing) return this.live.stop();
+        return null;
+    },
+
+    /** What is wired into `port` of `node`, named: its text, else its title; null when nothing is. */
+    upstreamLabel(node, port) {
+        const e = this.graph.incomingEdges(node.id).find((x) => x.toPort === port);
+        const from = e ? this.graph.getNode(e.fromNode) : null;
+        if (!from) return null;
+        const p = from.params || {};
+        return String(p.text || p.style || p.label || from.title || from.blueprint);
+    },
+
+    /**
+     * The flow's published view: the widgets it puts on the Stage
+     * (graph.stage.panels: [{ nodeId, key, label }]), drawn large.
+     */
+    _renderStagePanels() {
+        const host = this.stageView.livePanels;
+        host.innerHTML = '';
+        const ctx = this.inspector._ctx();
+        for (const panel of this.graph.stage.panels || []) {
+            const node = this.graph.getNode(panel.nodeId);
+            const bp = node ? this.hub.blueprints.get(node.blueprint) : null;
+            const pDesc = bp && (bp.params || []).find((p) => p.key === panel.key);
+            if (!pDesc) continue;
+            const card = document.createElement('div');
+            card.className = 'stage-panel';
+            card.innerHTML = '<div class="stage-panel-title"></div>';
+            card.firstChild.textContent = panel.label || pDesc.label;
+            card.appendChild(buildControl(node, pDesc, { label: panel.label, large: true }, ctx));
+            host.appendChild(card);
+        }
+        host.classList.toggle('visible', host.children.length > 0);
+    },
+
+    /** The machine that has model `modelId` (this one when none, or no model). */
+    _machineForModel(modelId) {
+        const hit = modelId ? this.collectInstalledModels(null).find((m) => m.id === modelId) : null;
+        return hit ? hit.nodeId : 'local';
+    },
+
+    _renderRunButton(liveStatus = null) {
+        if (this.live.liveNodeOf(this.graph)) {
+            const playing = liveStatus ? (liveStatus === 'starting' || liveStatus === 'playing') : this.live.isPlaying(this.graph);
+            this.runBtn.textContent = playing ? 'Stop' : 'Play';
+            this.runBtn.classList.toggle('running', playing);
+            this.stageView.promptDock.setActionLabel(playing ? 'Steer' : 'Play');
+            return;
+        }
+        this.stageView.promptDock.setActionLabel(null);
+        const run = this.runs.running;
+        this.runBtn.textContent = run ? 'Cancel' : 'Run';
+        this.runBtn.classList.toggle('running', Boolean(run));
+    },
+};
+
+function installLive(Cls) {
+    for (const [name, fn] of Object.entries(live)) {
+        Object.defineProperty(Cls.prototype, name, { value: fn, writable: true, configurable: true });
+    }
+}
+
+module.exports = { installLive };

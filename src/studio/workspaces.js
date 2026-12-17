@@ -36,6 +36,13 @@ const WORKSPACES = [
         needs: [{ modality: 'music', label: 'YuE2 (the music model and its VAE)' }],
     },
     {
+        id: 'music-pad',
+        title: 'Music Pad',
+        icon: '◩',
+        description: 'Four styles on the corners of a pad: drag the puck between them while the music plays and it moves there.',
+        needs: [{ modality: 'music', label: 'YuE2 (the music model and its VAE)' }],
+    },
+    {
         id: 'llm-directed',
         title: 'Directed Image',
         icon: '✦',

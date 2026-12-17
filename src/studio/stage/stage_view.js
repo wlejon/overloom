@@ -105,6 +105,7 @@ class StageView {
             onStop: () => this._cb('onLiveStop'),
             onVolume: (v) => this._cb('onLiveVolume', v),
         });
+        this.livePanels = this.liveDeck.panels;
         this.emptyEl = q('#empty-state');
         this.toolbar = q('#stage-toolbar');
         this.infoEl = q('#stage-info');

@@ -6,12 +6,15 @@
 //   describeControls(modelId) -> Promise<{ pack, variant }>  the model's control pack (model_controls.js)
 //   rerender()                                  draw the inspector again
 //   foldState                                   Map of which control folds are open
+//   upstreamLabel(node, port) -> string|null     what is wired into a port, named (null: nothing)
+// `opts.large` asks for the Stage's large form of a widget (a published view).
 
 'use strict';
 
 const path = require('path');
 const { escapeHtml } = require('../ui_util.js');
 const { modelControlsControl } = require('./model_controls.js');
+const { PadWidget } = require('../widgets/pad_widget.js');
 
 function labelRow(label, extra = '') {
     return `<div class="control-label"><span>${escapeHtml(label)}</span>${extra}</div>`;
@@ -49,6 +52,7 @@ function buildControl(node, pDesc, opts, ctx) {
     if (opts.role === 'source') return sourceControl(wrap, node, pDesc, label, hint, val, ctx);
     if (pDesc.type === 'model') return modelControl(wrap, node, pDesc, label, hint, val, ctx);
     if (pDesc.type === 'controls') return modelControlsControl(wrap, node, pDesc, ctx);
+    if (pDesc.type === 'pad') return padControl(wrap, node, pDesc, label, hint, val, ctx, opts);
     if (pDesc.key === 'seed') return seedControl(wrap, node, pDesc, label, hint, val, ctx);
 
     const isNumeric = pDesc.type === 'range' ||
@@ -84,6 +88,24 @@ function buildControl(node, pDesc, opts, ctx) {
     const inp = wrap.querySelector('input');
     inp.value = String(val || '');
     inp.addEventListener('input', () => ctx.edit(node, pDesc.key, inp.value, { coalesce: true }));
+    return wrap;
+}
+
+// A puck on a square (vector.pad): its corners are named by what is wired to them.
+// opts.large: the Stage's published view of it.
+function padControl(wrap, node, pDesc, label, hint, val, ctx, opts = {}) {
+    wrap.innerHTML = `${opts.large ? '' : labelRow(label)}<div class="pad-host"></div>${opts.large ? '' : hintHtml(hint)}`;
+    // A corner is named by its first phrase ("lo-fi hip hop", not the whole style).
+    const corners = (pDesc.corners || ['a', 'b', 'c', 'd']).map((port) => {
+        const name = ctx.upstreamLabel ? ctx.upstreamLabel(node, port) : port;
+        return name ? name.split(',')[0].trim() : null;
+    });
+    new PadWidget(wrap.querySelector('.pad-host'), {
+        value: val,
+        corners,
+        large: Boolean(opts.large),
+        onChange: (v) => ctx.edit(node, pDesc.key, v, { coalesce: true }),
+    });
     return wrap;
 }
 

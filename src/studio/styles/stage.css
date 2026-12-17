@@ -253,6 +253,17 @@
 .map-widget { display: block; width: 100%; aspect-ratio: 1 / 1; border-radius: var(--radius-sm); border: 1px solid var(--border); cursor: crosshair; }
 .stage-panel.panel-map { flex-basis: 560px; }
 .map-widget.large { max-width: 560px; }
+.stage-panel.panel-timeline { flex: 1 1 100%; }
+.timeline-widget { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.timeline-canvas { display: block; width: 100%; border-radius: var(--radius-sm); border: 1px solid var(--border); user-select: none; }
+.timeline-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-dim); }
+.timeline-item-tools { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
+.timeline-item-tools input { width: 56px; }
+.stream-panels { flex: 0 0 auto; }
+.stream-stage.with-panels .stream-picture { max-height: calc(100vh - 470px); }
+.control-stage-toggle { margin-left: auto; }
+.control-stage-toggle.on { border-color: var(--accent); color: var(--accent); }
+.control-action { width: 100%; }
 .audio-deck {
     width: min(1100px, 100%);
     display: flex;

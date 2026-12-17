@@ -4,16 +4,23 @@
 // A stream blueprint has kind 'stream' and, in place of run(ctx), open(ctx) returning a
 // handle:
 //
-//   handle.tick({ inputs, params, now }) -> outputs | null
-//       called once per frame of the page, in the flow's order. `inputs` are the newest
+//   handle.tick({ inputs, params, now, time, rendering }) -> outputs | null
+//       called once per frame of the page, in the flow's order. `time` is the stream's
+//       clock in seconds from its start: the wall clock while live, and the frame's own
+//       time in a render (rendering: true), which runs frame by frame as fast as the
+//       steps go and never drops one. `inputs` are the newest
 //       values on its wires: a stream step's output from this tick (or the last one it
 //       made), a cached step's value. Returning null means nothing new this tick (a
 //       camera with no new frame); downstream steps then tick only if something else
 //       changed for them.
 //   handle.close()
+//   handle.length      optional: seconds this step has to play (a timeline); a render
+//                      runs to the longest
+//   handle.finish()    optional, async: a render reached its end (write the file)
 //
 // ctx: { node, params, gpu: bro.kernel or null, modelPath(id): the folder of an installed
-// model on this machine, or null }. A source (the microphone, what the
+// model on this machine, or null, render: { fps } when the run is a render, else null,
+// inputs: the cached steps' values on its wires as streaming starts }. A source (the microphone, what the
 // machine plays, a camera, the screen) takes what arrived since the last tick. Audio
 // is { samples: Float32Array, sampleRate } a tick; a picture is an image value whose
 // payload holds an RGBA8 KernelBuffer (gpu) on the GPU, one u32 a pixel, so a frame
@@ -60,8 +67,11 @@ class StreamRunner {
         return false;
     }
 
-    async start(graph) {
+    /** opts.render: { fps } when this start is for a render (the steps are told at open). */
+    async start(graph, opts = {}) {
         await this.stop();
+        this.rendering = Boolean(opts.render);
+        const render = opts.render || null;
         this.graph = graph;
         const reg = this.host.registry;
         const all = graph.topoSort(null, null);
@@ -76,7 +86,9 @@ class StreamRunner {
             const bp = reg.get(node.blueprint);
             try {
                 const modelPath = (mid) => (this.host.modelPath ? this.host.modelPath(mid) : null);
-                this.handles.set(id, await bp.open({ node, params: node.params || {}, gpu, modelPath }));
+                const inputs = {};
+                for (const [k, v] of this.cached) if (k.startsWith(`${id}.`) && v) inputs[k.slice(id.length + 1)] = v;
+                this.handles.set(id, await bp.open({ node, params: node.params || {}, gpu, modelPath, render, inputs }));
             } catch (err) {
                 await this.stop();
                 this.host.onError(err, id);
@@ -105,10 +117,46 @@ class StreamRunner {
         this.cached = next;
     }
 
-    /** One pass over the stream steps; call once per frame. */
-    tick() {
+    /**
+     * Run the flow offline, frame by frame on its own clock: `fps` frames a second for
+     * `seconds` (default: the longest step's length). onFrame(i, n) after each frame;
+     * yields to the page between frames. Resolves when every step has finished.
+     */
+    async render(graph, { fps = 30, seconds = 0, onFrame = null, shouldStop = null, beforeClose = null } = {}) {
+        if (!(await this.start(graph, { render: { fps } }))) return false;
+        let length = seconds;
+        if (!length) for (const h of this.handles.values()) if (h && h.length > length) length = h.length;
+        if (!length) { await this.stop(); throw new Error('Nothing here has a length to render (wire in a Timeline).'); }
+        const n = Math.max(1, Math.round(length * fps));
+        try {
+            for (let i = 0; i < n && this.running; i++) {
+                if (shouldStop && shouldStop()) break;
+                this.tick(i / fps);
+                if (onFrame) onFrame(i, n);
+                await new Promise((r) => setTimeout(r, 0));
+            }
+            if (!this.running) return false;
+            for (const h of this.handles.values()) if (h && h.finish) await h.finish();
+            if (beforeClose) beforeClose();
+        } finally {
+            this.rendering = false;
+            await this.stop();
+        }
+        return true;
+    }
+
+    /** Move the live clock to `seconds` (a timeline's playhead put somewhere). */
+    seek(seconds) {
+        if (this.running && !this.rendering) this.startedAt = Date.now() - Math.max(0, seconds) * 1000;
+    }
+
+    /** One pass over the stream steps; call once per frame (with a time when rendering). */
+    tick(at = null) {
         if (!this.running) return;
         const t0 = Date.now();
+        const time = at === null ? (t0 - this.startedAt) / 1000 : at;
+        const rendering = Boolean(this.rendering);
+        this.time = time;
         const graph = this.graph;
         this.fresh = new Set();
         for (const id of this.order) {
@@ -128,7 +176,7 @@ class StreamRunner {
             }
             let out;
             try {
-                out = this.handles.get(id).tick({ inputs, params: node.params || {}, now: t0, changed });
+                out = this.handles.get(id).tick({ inputs, params: node.params || {}, now: t0, time, rendering, changed });
             } catch (err) {
                 this.stop();
                 this.host.onError(err, id);
@@ -146,7 +194,7 @@ class StreamRunner {
 
     stats() {
         const secs = Math.max(0.001, (Date.now() - this.startedAt) / 1000);
-        return { ticks: this.ticks, tickMs: this.tickMs, seconds: secs, fresh: this.fresh };
+        return { ticks: this.ticks, tickMs: this.tickMs, seconds: secs, time: this.time || 0, fresh: this.fresh };
     }
 
     async stop() {

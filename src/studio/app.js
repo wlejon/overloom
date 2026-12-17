@@ -572,7 +572,11 @@ class OverloomApp {
     // ── Runs ─────────────────────────────────────────────────────────────────
     runFlow({ recordTake = false, takeLabel = null, bypassCache = false, quiet = false } = {}) {
         // A flow with stream steps streams until stopped (app_streams.js).
-        if (this.isStreamFlow()) return quiet ? null : this.toggleStreams();
+        if (this.isStreamFlow()) {
+            if (quiet) return null;
+            if (this.isRendering()) { this.cancelRender(); return null; }
+            return this.toggleStreams();
+        }
         // A workspace whose Stage shows a live step plays it rather than running it;
         // while it plays, Run (the prompt dock's Steer) hands it the edits at once.
         if (this.live.liveNodeOf(this.graph)) {

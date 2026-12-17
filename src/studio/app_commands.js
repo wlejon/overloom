@@ -40,6 +40,24 @@ const commands = {
         this._renderFlow();
     },
 
+    /** Whether a step's widget (a timeline, a pad, a map, a table) is shown large on the Stage. */
+    isOnStage(nodeId, key) {
+        return (this.graph.stage.panels || []).some((p) => p.nodeId === nodeId && p.key === key);
+    },
+
+    /** Put a step's widget on the Stage, under what the Stage shows, or take it off. */
+    toggleOnStage(nodeId, key) {
+        this._pushUndo();
+        const panels = (this.graph.stage.panels || []).slice();
+        const i = panels.findIndex((p) => p.nodeId === nodeId && p.key === key);
+        if (i >= 0) panels.splice(i, 1);
+        else panels.push({ nodeId, key });
+        this.graph.stage.panels = panels;
+        this.inspector.render();
+        this._renderStagePanels();
+        if (this.stageView.streamView) this._renderStreamPanels();
+    },
+
     setPrimaryNode(nodeId) {
         this._pushUndo();
         this.graph.stage.primaryNodeId = nodeId;

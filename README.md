@@ -133,6 +133,14 @@ Some steps pass a **vector** rather than media: a point in a model's own space, 
 - A live step's settings apply on its next tick. Steps that are not live, wired into live ones, are made again when edited. Rewiring restarts the stream.
 - If a step fails (no camera, a locked screen), the stream stops and says why.
 
+**Video editing** is made of steps too:
+- **Video File**: a video on this machine as a clip (WebM here), its pictures and its sound.
+- **Timeline**: clips, sounds and pictures wired in (a **Collect** of them, under names) laid on tracks. They start end to end; its **Edit** widget changes the rest. Drag an item to move it (it snaps to other items' ends and the playhead, and up or down to another track of its kind), and drag its ends to trim it. Choose an item to set its fade and volume, split it at the playhead, or delete it. Add picture and sound tracks with the buttons. A later picture track lies over the ones under it, and a fade at an item's start over another is a crossfade. **Put on the Stage** shows the widget under the preview, its playhead following playback; click the ruler to jump there.
+- **Play Timeline**: the edit played live, its pictures laid together on the GPU and its sound mixed, so any live step after it works on the edit (Live Look, Words on Picture, Picture in Picture, Mix Sound).
+- **Render Video**: while live it shows what reaches it. Its **Render** button plays the flow once on its own clock, every frame and as fast as the steps go, and writes a WebM with the sound (to Overloom's exports folder unless a file is given). **Run** stops a render.
+
+A widget setting (a timeline, a pad, a map, a table) has **Put on the Stage** beside it, which draws it large under what the Stage shows.
+
 A setting named like an input is that input's value while nothing is wired there. Once something is wired, the inspector says where the value comes from, and the prompt dock leaves it out.
 
 **Meters** measure what another step made, so Variations can chart it:

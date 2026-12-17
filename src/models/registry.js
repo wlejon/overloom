@@ -54,6 +54,8 @@ const { SCRIPT_BLUEPRINT, COLLECT_BLUEPRINT, PICK_BLUEPRINT, JOIN_AUDIO_BLUEPRIN
 const { RECORDING_BLUEPRINT, MIC_BLUEPRINT, COMPUTER_AUDIO_BLUEPRINT, AUDIO_FX_LIVE_BLUEPRINT, SPEAKERS_BLUEPRINT } = require('./blueprints/live_audio.js');
 const { CAMERA_BLUEPRINT, SCREEN_BLUEPRINT, WINDOW_BLUEPRINT, LIVE_LOOK_BLUEPRINT } = require('./blueprints/live_video.js');
 const { CAPTIONS_BLUEPRINT, TEXT_ON_PICTURE_BLUEPRINT, LAYER_BLUEPRINT, MIX_SOUND_BLUEPRINT } = require('./blueprints/live_mix.js');
+const { VIDEO_FILE_BLUEPRINT, TIMELINE_BLUEPRINT } = require('./blueprints/video_edit.js');
+const { PLAY_TIMELINE_BLUEPRINT, RENDER_VIDEO_BLUEPRINT } = require('./blueprints/timeline_player.js');
 
 class BlueprintRegistry {
     constructor() {
@@ -157,7 +159,11 @@ function createDefaultRegistry() {
        .register(CAPTIONS_BLUEPRINT)
        .register(TEXT_ON_PICTURE_BLUEPRINT)
        .register(LAYER_BLUEPRINT)
-       .register(MIX_SOUND_BLUEPRINT);
+       .register(MIX_SOUND_BLUEPRINT)
+       .register(VIDEO_FILE_BLUEPRINT)
+       .register(TIMELINE_BLUEPRINT)
+       .register(PLAY_TIMELINE_BLUEPRINT)
+       .register(RENDER_VIDEO_BLUEPRINT);
     return reg;
 }
 

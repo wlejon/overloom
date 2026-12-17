@@ -16,6 +16,7 @@ const MODALITIES = Object.freeze({
     vector:    { id: 'vector',    label: 'Vector',    badge: 'VEC', color: '#c084fc' },
     data:      { id: 'data',      label: 'Data',      badge: 'DAT', color: '#64748b' },
     list:      { id: 'list',      label: 'List',      badge: 'LST', color: '#2dd4bf' },
+    timeline:  { id: 'timeline',  label: 'Timeline',  badge: 'TL',  color: '#fb923c' },
 });
 
 const MODALITY_LIST = Object.freeze(Object.keys(MODALITIES));

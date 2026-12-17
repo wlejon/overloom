@@ -308,6 +308,41 @@ async function streamChecks() {
     await r.start(g);
     for (let i = 0; i < 6 && r.running; i++) r.tick();
     assert(!r.running && failed === 'boom: boom', `a failing step stops the stream (${failed})`);
+
+    // A render: every frame on the stream's own clock, to the longest step's length, then finish().
+    const times = [];
+    let finished = 0, openedFor = null;
+    reg.register({
+        id: 't.clock', kind: 'stream', inputs: [], outputs: [{ name: 't' }], params: [],
+        open({ render }) { openedFor = render; return { length: 0.5, tick({ time, rendering }) { times.push(`${time.toFixed(2)}${rendering ? '' : '!'}`); return { t: time }; }, async finish() { finished++; } }; },
+    });
+    const gr = new FlowGraph({ name: 'render' });
+    gr.addNode({ id: 'c', blueprint: 't.clock' });
+    assert(await r.render(gr, { fps: 10 }), 'rendered');
+    assert(times.join() === '0.00,0.10,0.20,0.30,0.40' && finished === 1 && openedFor && openedFor.fps === 10 && !r.running,
+        `a render ticks every frame time once, tells the steps at open, and finishes (${times.join()})`);
+}
+
+// The edit (models/blueprints/video_edit.js, timeline_player.js): sources laid out, fades.
+function timelineChecks() {
+    const { createList, createMediaValue } = require('../src/ir/types.js');
+    const { layoutTracks, sourcesOf } = require('../src/models/blueprints/video_edit.js');
+    const { presence, mixSound, fitInto } = require('../src/models/blueprints/timeline_player.js');
+    const tone = (n, v) => createMediaValue('audio', { samples: new Float32Array(n).fill(v), sampleRate: 100 });
+    const list = createList('audio', [tone(200, 0.5), tone(100, 0.25)], ['a', 'b']);
+    const sources = sourcesOf(list);
+    assert(sources.a.duration === 2 && sources.b.kind === 'audio', 'sources from a list, named by its keys');
+    const fresh = layoutTracks(null, sources);
+    assert(fresh.length === 1 && fresh[0].kind === 'audio' && fresh[0].items.map((it) => `${it.source}@${it.at}`).join() === 'a@0,b@2',
+        'wired sounds are laid end to end on a sound track');
+    const edited = layoutTracks({ tracks: [{ id: 'a1', kind: 'audio', items: [{ id: 'x', source: 'b', at: 0.5, in: 0, out: 1 }] }], removed: ['a'] }, sources);
+    assert(edited[0].items.length === 1 && edited[0].items[0].at === 0.5, 'a removed source stays out; a placed one stays where it was put');
+    const it = { at: 1, in: 0, out: 2, fade: 0.5 };
+    assert(presence(it, 0.9) === 0 && presence(it, 1.25) === 0.5 && presence(it, 2) === 1 && Math.abs(presence(it, 2.75) - 0.5) < 1e-9, 'fades ramp at both ends');
+    const mixed = mixSound({ duration: 3, sources, tracks: fresh });
+    assert(mixed.length === 144000 && Math.abs(mixed[24000] - 0.5) < 1e-6 && Math.abs(mixed[120000] - 0.25) < 1e-6, 'the sound is mixed at 48 kHz where each item plays');
+    const f = fitInto(480, 480, 1280, 720);
+    assert(f.ow === 720 && f.oh === 720 && f.ox === 280 && f.oy === 0, 'a square clip fits a wide frame, centred');
 }
 
 // Song Radio's sheets (models/blueprints/vocalise.js songSheet) and its step's shape.
@@ -372,6 +407,7 @@ async function main() {
     songChecks();
     await listChecks();
     await streamChecks();
+    timelineChecks();
     console.log('[ok] streams: stream steps tick in order, only on new input, with cached values handed in; a failure stops them');
     console.log('[ok] lists: a step runs per item, each item its own memo and settings (retake one line, edit one, insert one)');
     console.log('[ok] song radio: sheets per voice and seed, words of your own, its step and template');

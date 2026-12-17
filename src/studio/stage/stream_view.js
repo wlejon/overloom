@@ -18,7 +18,9 @@ class StreamView {
                 <canvas class="stream-wave" width="900" height="120"></canvas>
                 <div class="stream-words"></div>
                 <div class="stream-note"></div>
+                <div class="stream-panels stage-panels"></div>
             </div>`;
+        this.panels = this.root.querySelector('.stream-panels'); // widgets put on the Stage (app_streams.js)
         this.picture = this.root.querySelector('.stream-picture');
         this.wave = this.root.querySelector('.stream-wave');
         this.wordsEl = this.root.querySelector('.stream-words');

@@ -133,8 +133,7 @@ const live = {
      * The flow's published view: the widgets it puts on the Stage
      * (graph.stage.panels: [{ nodeId, key, label }]), drawn large.
      */
-    _renderStagePanels() {
-        const host = this.stageView.livePanels;
+    _renderStagePanels(host = this.stageView.livePanels) {
         host.innerHTML = '';
         const ctx = this.inspector._ctx();
         for (const panel of this.graph.stage.panels || []) {

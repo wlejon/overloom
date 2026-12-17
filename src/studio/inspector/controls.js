@@ -11,6 +11,8 @@
 //   liveOptions(node, key) -> [string]|null      a select's options now (the apps playing sound, the cameras)
 //   nodeOutput(node, port) -> Promise<value|null> the value wired into a port (runs the step making it)
 //   journey(node, key) -> JourneyRunner          the pad's journey runner (live/journey.js), one per pad
+//   action(node, key)                            an action setting's button was pressed (Render)
+//   onStage(node, key) / toggleOnStage(node, key) a widget shown large on the Stage, or not
 // `opts.large` asks for the Stage's large form of a widget (a published view).
 
 'use strict';
@@ -22,6 +24,8 @@ const { PadWidget } = require('../widgets/pad_widget.js');
 const { formatClock } = require('../live/journey.js');
 const { MapWidget } = require('../widgets/map_widget.js');
 const { TableWidget } = require('../widgets/table_widget.js');
+const { TimelineWidget } = require('../widgets/timeline_widget.js');
+const { sourcesOf } = require('../../models/blueprints/video_edit.js');
 
 function labelRow(label, extra = '') {
     return `<div class="control-label"><span>${escapeHtml(label)}</span>${extra}</div>`;
@@ -48,7 +52,25 @@ function formatNum(v, step) {
     return n.toFixed(decimals);
 }
 
+const WIDGETS = new Set(['pad', 'map', 'table', 'timeline']);
+
 function buildControl(node, pDesc, opts, ctx) {
+    const el = buildControlBody(node, pDesc, opts, ctx);
+    // A widget can be put on the Stage, large, under what the Stage shows.
+    if (WIDGETS.has(pDesc.type) && !opts.large && ctx.toggleOnStage) {
+        const on = ctx.onStage(node, pDesc.key);
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `btn btn-sm control-stage-toggle${on ? ' on' : ''}`;
+        b.textContent = on ? 'On the Stage ✓' : 'Put on the Stage';
+        b.addEventListener('click', () => ctx.toggleOnStage(node, pDesc.key));
+        const row = el.querySelector('.control-label');
+        if (row) row.appendChild(b); else el.insertBefore(b, el.firstChild);
+    }
+    return el;
+}
+
+function buildControlBody(node, pDesc, opts, ctx) {
     const label = opts.label || pDesc.label;
     const hint = opts.hint || pDesc.hint || '';
     const val = node.params[pDesc.key] !== undefined ? node.params[pDesc.key] : pDesc.default;
@@ -76,6 +98,7 @@ function buildControl(node, pDesc, opts, ctx) {
         });
         return wrap;
     }
+    if (pDesc.type === 'timeline') return timelineControl(wrap, node, pDesc, label, hint, val, ctx, opts);
     if (pDesc.key === 'seed') return seedControl(wrap, node, pDesc, label, hint, val, ctx);
 
     const isNumeric = pDesc.type === 'range' ||
@@ -83,6 +106,13 @@ function buildControl(node, pDesc, opts, ctx) {
     if (isNumeric) return sliderControl(wrap, node, pDesc, label, hint, val, ctx);
 
     if (pDesc.type === 'select') return selectControl(wrap, node, pDesc, label, hint, val, ctx);
+
+    // A button: something the step does when asked (render the edit), not a value.
+    if (pDesc.type === 'action') {
+        wrap.innerHTML = `<button class="control-action" type="button">${escapeHtml(label)}</button>${hintHtml(hint)}`;
+        wrap.querySelector('button').addEventListener('click', () => ctx.action && ctx.action(node, pDesc.key));
+        return wrap;
+    }
 
     if (pDesc.type === 'boolean') {
         wrap.innerHTML = `<label class="check-row"><input type="checkbox" ${val ? 'checked' : ''} /><span>${escapeHtml(label)}</span></label>${hintHtml(hint)}`;
@@ -211,6 +241,24 @@ function mapControl(wrap, node, pDesc, label, hint, val, ctx, opts = {}) {
             if (p && Array.isArray(p.xy)) map.setLandmarks({ names: p.names, xy: p.xy });
             else map.setStatus('Wire landmarks (a Style Atlas) into the map');
         }, (e) => map.setStatus(`The landmarks failed: ${e.message || e}`));
+    }
+    return wrap;
+}
+
+// A Timeline step's edit: tracks of what is wired into pDesc.input, laid out as it plays.
+function timelineControl(wrap, node, pDesc, label, hint, val, ctx, opts = {}) {
+    wrap.innerHTML = `${opts.large ? '' : labelRow(label)}<div class="timeline-host"></div>`;
+    const tl = new TimelineWidget(wrap.querySelector('.timeline-host'), {
+        value: val,
+        large: Boolean(opts.large),
+        onChange: (v) => ctx.edit(node, pDesc.key, v, { coalesce: true }),
+        onSeek: (t) => ctx.seek && ctx.seek(t),
+    });
+    wrap.timeline = tl;
+    if (!ctx.nodeOutput) tl.setStatus('Nothing wired in');
+    else {
+        ctx.nodeOutput(node, pDesc.input).then((list) => tl.setSources(sourcesOf(list)),
+            (e) => tl.setStatus(`What is wired in failed: ${e.message || e}`));
     }
     return wrap;
 }

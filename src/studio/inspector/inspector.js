@@ -45,6 +45,10 @@ class Inspector {
             liveOptions: (node, key) => this.app.liveOptions(node, key),
             nodeOutput: (node, port) => this.app.upstreamValue(node, port),
             journey: (node, key) => this.app.journeyFor(node, key),
+            action: (node, key) => this.app.nodeAction(node, key),
+            onStage: (node, key) => this.app.isOnStage(node.id, key),
+            toggleOnStage: (node, key) => this.app.toggleOnStage(node.id, key),
+            seek: (t) => this.app.seekStreams(t),
             foldState: this.foldState,
         };
     }
@@ -161,9 +165,11 @@ class Inspector {
         primary.addEventListener('click', () => app.setPrimaryNode(node.id));
         this.body.appendChild(this._section('', [place, primary]));
 
-        if (bp && Array.isArray(bp.params) && bp.params.length) {
+        // A hidden setting is edited on the Stage (a timeline's edit), not as a field.
+        const shown = bp && Array.isArray(bp.params) ? bp.params.filter((p) => !p.hidden) : [];
+        if (shown.length) {
             const ctx = this._ctx();
-            const controls = bp.params.map((p) => buildControl(node, p, { label: p.label }, ctx));
+            const controls = shown.map((p) => buildControl(node, p, { label: p.label }, ctx));
             this.body.appendChild(this._section('Settings', controls));
         }
 

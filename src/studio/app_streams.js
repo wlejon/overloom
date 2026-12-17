@@ -68,6 +68,13 @@ const streams = {
         return this._streamTurn(() => this._stopStreamsNow());
     },
 
+    /** The widgets put on the Stage, under the streaming picture. */
+    _renderStreamPanels() {
+        const host = this.stageView.streamView.panels;
+        this._renderStagePanels(host);
+        host.parentElement.classList.toggle('with-panels', host.children.length > 0);
+    },
+
     async _startStreamsNow() {
         if (this.isStreaming()) return true;
         const graph = this.graph;
@@ -75,6 +82,7 @@ const streams = {
         const shown = pid ? graph.getNode(pid) : null;
         this.stageView.hideError();
         this.stageView.presentStream(shown ? shown.title : 'Streaming');
+        this._renderStreamPanels();
         this.runBtn.textContent = 'Stop';
         this.runBtn.classList.add('running');
         const ok = await this._streamRunner().start(graph);
@@ -101,7 +109,19 @@ const streams = {
         this.runBtn.classList.remove('running');
     },
 
+    /** A timeline's playhead put somewhere while it plays. */
+    seekStreams(seconds) {
+        if (this.streamRunner) this.streamRunner.seek(seconds);
+    },
+
     _onStreamTick(latest, stats) {
+        // A timeline on the Stage follows the clock (looping as the player loops).
+        for (const el of this.stageView.streamView.panels.querySelectorAll('.control-group')) {
+            const tl = el.timeline;
+            if (!tl) continue;
+            const d = tl.duration();
+            if (d > 0) tl.setPlayhead(this.streamRunner.rendering ? Math.min(stats.time, d) : stats.time % d);
+        }
         const pid = this.graph.stage.primaryNodeId;
         const out = pid ? latest.get(pid) : null;
         const fresh = pid && stats.fresh.has(pid);
@@ -117,6 +137,65 @@ const streams = {
         this.stageView.streamView.error(err && err.message ? err.message : String(err));
         this.stageView.showError(node ? `${node.title} stopped` : 'Streaming stopped', err && err.message ? err.message : String(err), nodeId);
     },
+
+    /** An action setting's button (Render Video's Render). */
+    nodeAction(node, key) {
+        const bp = this.pageBlueprints().get(node.blueprint);
+        const act = bp && bp.actions ? bp.actions[key] : null;
+        if (act === 'render') return this.renderStreams(node.id);
+        return null;
+    },
+
+    /**
+     * Render the flow: every frame on the stream's own clock, as fast as the steps go,
+     * into the Render Video step `nodeId`. Stops live streaming first; Stop cancels.
+     * Resolves to { path, frames, seconds } or null.
+     */
+    renderStreams(nodeId) {
+        return this._streamTurn(async () => {
+            await this._stopStreamsNow();
+            const graph = this.graph;
+            const node = graph.getNode(nodeId);
+            const fps = Number(node && node.params && node.params.fps) || 30;
+            const runner = this._streamRunner();
+            this._rendering = { cancel: false };
+            const job = this._rendering;
+            this.stageView.hideError();
+            this.stageView.presentStream(`Rendering ${node ? node.title : ''}`.trim());
+            this._renderStreamPanels();
+            this.runBtn.textContent = 'Stop';
+            this.runBtn.classList.add('running');
+            let written = null;
+            try {
+                const ok = await runner.render(graph, {
+                    fps,
+                    onFrame: (i, n) => { this.runBtn.textContent = `Stop · ${Math.round((i + 1) / n * 100)}%`; },
+                    shouldStop: () => job.cancel,
+                    beforeClose: () => {
+                        const h = runner.handles.get(nodeId);
+                        written = h && h.written ? h.written : null;
+                    },
+                });
+                if (ok && written) {
+                    const reveal = typeof bro !== 'undefined' && bro.app && bro.app.revealPath ? () => bro.app.revealPath(written.path) : null;
+                    this.toast(`Rendered ${written.seconds.toFixed(1)} s to ${written.path}`, { kind: 'ok', action: reveal ? { label: 'Show', run: reveal } : null });
+                } else if (job.cancel) {
+                    this.toast('Render stopped');
+                }
+            } catch (err) {
+                this._onStreamError(err, nodeId);
+            } finally {
+                this._rendering = null;
+                this._streamStopped();
+            }
+            this.lastRender = written;
+            return written;
+        });
+    },
+
+    isRendering() { return Boolean(this._rendering); },
+
+    cancelRender() { if (this._rendering) this._rendering.cancel = true; },
 
     /** The flow's wiring changed while streaming: stream it again as it is now. */
     _restartStreams() {

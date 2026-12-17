@@ -1,0 +1,48 @@
+{
+  "format": "overloom-control-pack/1",
+  "family": "qwen-image-2.1",
+  "title": "Qwen-Image 2.1 controls",
+  "models": ["Qwen/Qwen-Image-2.1"],
+  "source": "qwen-image-research and broworkshop qwen-image-lab",
+  "spaces": {
+    "fused": { "dim": 4096, "doc": "the Qwen3-VL-8B conditioning rows; a direction is added to every positive row at prime" }
+  },
+  "banks": {
+    "axes": { "file": "axes_qi21_v2.bcd1", "format": "bcd1", "space": "fused",
+              "doc": "88 directions minted over 12 neutral scene stems x 2 phrasings a pole, scale 0.15 x mean token norm (121.256). The best moves its readout 25 sigma where the best in-network dial moves 4.4" },
+    "desk": { "file": "controller.json", "format": "qwen-image.desk", "doc": "round 3: 8 faders over 42 knobs, ridge against 27 CLIP/pixel readouts, with a prompt-conditioned Jacobian" },
+    "deskRound2": { "file": "controller_round2.json", "format": "qwen-image.desk", "doc": "round 2: the 17-knob desk, kept for comparison" }
+  },
+  "controls": [
+    { "id": "axes", "kind": "directions", "bank": "axes", "min": -6, "max": 6, "step": 0.01, "neutral": 0,
+      "acts": "prime", "cost": "render", "budget": "qwen-image.stack", "schedulable": true,
+      "doc": "an early instrument: light.key +2 is mse 543 unscheduled, 529 over the first third, 4.2 over the last" },
+    { "id": "desk", "kind": "faders", "bank": "desk", "label": "Desk", "min": -2, "max": 2, "step": 0.01, "neutral": 0,
+      "acts": "step", "cost": "render", "doc": "fitted faders; 1.0 moves its readout tau x gainCal sigmas and leaves the other targets alone" },
+    { "id": "gate.attnImg", "kind": "dial", "mechanism": "qwen-image.gateScale", "sublayer": "attn", "rows": "img",
+      "label": "attn · img gate", "group": "Gates", "min": 0, "max": 2, "step": 0.05, "neutral": 1.0, "acts": "forward", "cost": "render",
+      "doc": "the most useful dial on the model, and the only one still working armed at step 6 of 8" },
+    { "id": "gate.attnTxt", "kind": "dial", "mechanism": "qwen-image.gateScale", "sublayer": "attn", "rows": "txt",
+      "label": "attn · txt gate", "group": "Gates", "min": 0, "max": 2, "step": 0.05, "neutral": 1.0, "acts": "forward", "cost": "render" },
+    { "id": "gate.mlpImg", "kind": "dial", "mechanism": "qwen-image.gateScale", "sublayer": "mlp", "rows": "img",
+      "label": "mlp · img gate", "group": "Gates", "min": 0, "max": 2, "step": 0.05, "neutral": 1.0, "acts": "forward", "cost": "render" },
+    { "id": "gate.mlpTxt", "kind": "dial", "mechanism": "qwen-image.gateScale", "sublayer": "mlp", "rows": "txt",
+      "label": "mlp · txt gate", "group": "Gates", "min": 0, "max": 2, "step": 0.05, "neutral": 1.0, "acts": "forward", "cost": "render" },
+    { "id": "normOut", "kind": "dial", "mechanism": "qwen-image.normOut", "label": "output magnitude", "group": "Tune",
+      "min": -0.5, "max": 0.5, "step": 0.01, "neutral": 0, "acts": "step", "cost": "render" },
+    { "id": "prefixV", "kind": "dial", "mechanism": "qwen-image.prefixKv", "which": "v", "label": "prompt fade (prefix V)", "group": "Tune",
+      "min": 0, "max": 1.5, "step": 0.05, "neutral": 1.0, "acts": "step", "cost": "scrub",
+      "doc": "attenuating V fades the prompt's contribution and keeps the attention pattern it induces" },
+    { "id": "prefixK", "kind": "dial", "mechanism": "qwen-image.prefixKv", "which": "k", "label": "attention flatten (prefix K)", "group": "Tune",
+      "min": 0, "max": 1.5, "step": 0.05, "neutral": 1.0, "acts": "step", "cost": "scrub" },
+    { "id": "gateMask", "kind": "mask", "mechanism": "qwen-image.gateMask", "label": "Gate paint", "blocks": [16, 32], "armStep": 4,
+      "neutral": 1.0, "acts": "forward", "cost": "render", "doc": "one row per 16x16 px; a stroke changes its own region 17x more than the frame border" },
+    { "id": "spatial", "kind": "spatial", "mechanism": "qwen-image.latentBlend", "label": "Paint a direction", "acts": "step", "cost": "render2x" },
+    { "id": "conditionImages", "kind": "reference", "modality": "image", "label": "Condition images", "multiple": true, "acts": "prime", "cost": "render" },
+    { "id": "mint", "kind": "mint", "space": "fused", "from": ["text-pair", "image-pair"], "label": "Mint a direction" },
+    { "id": "gates", "kind": "readout", "mechanism": "qwen-image.gates", "label": "Gate map", "output": "image" }
+  ],
+  "budgets": {
+    "qwen-image.stack": { "doc": "setControlBudget: over budget every active direction is scaled by one common factor" }
+  }
+}

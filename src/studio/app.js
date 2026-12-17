@@ -230,6 +230,23 @@ class OverloomApp {
 
     _collectInstalledModels(mod) { return this.collectInstalledModels(mod); }
 
+    /**
+     * Model `modelId`'s control pack, asked of the first machine that has it
+     * (which installs the pack the first time). Kept per machine and model.
+     */
+    describeModelControls(modelId) {
+        const where = this.collectInstalledModels(null).find((m) => m.id === modelId);
+        if (!where) return Promise.resolve({ pack: null, code: 'not-installed' });
+        if (!this._controlPacks) this._controlPacks = new Map();
+        const key = `${where.nodeId}|${modelId}`;
+        if (!this._controlPacks.has(key)) {
+            const p = this.hub.describeControls(where.nodeId, modelId);
+            this._controlPacks.set(key, p);
+            p.then((res) => { if (!res || !res.pack) this._controlPacks.delete(key); }, () => this._controlPacks.delete(key));
+        }
+        return this._controlPacks.get(key);
+    }
+
     _pickBestModel(modality) {
         const list = this.collectInstalledModels(modality);
         if (list.length === 0) return null;

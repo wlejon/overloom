@@ -500,6 +500,11 @@ class FabricHub {
         return this.getTransport(nodeId).call('inspectModel', { source, folder: opts.folder });
     }
 
+    /** Model `model`'s control pack on machine `nodeId`: { pack, variant } (models/packs.js). */
+    describeControls(nodeId, model) {
+        return this.getTransport(nodeId).call('describeControls', { model });
+    }
+
     /** Download (or link) a model on `nodeId`. */
     async addModel(nodeId, source, opts = {}) {
         const res = await this.getTransport(nodeId).call('addModel', { source, jobId: opts.jobId, folder: opts.folder });

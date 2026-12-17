@@ -3,11 +3,15 @@
 //   edit(node, key, value, { live, coalesce })  write a value (with undo), live = instant preview
 //   installedModels(modality) -> [{ id, name, nodeId, nodeLabel }]
 //   addModel({ modality, want, onAdded(id) })   open the Add a model dialog (want: the id asked for)
+//   describeControls(modelId) -> Promise<{ pack, variant }>  the model's control pack (model_controls.js)
+//   rerender()                                  draw the inspector again
+//   foldState                                   Map of which control folds are open
 
 'use strict';
 
 const path = require('path');
 const { escapeHtml } = require('../ui_util.js');
+const { modelControlsControl } = require('./model_controls.js');
 
 function labelRow(label, extra = '') {
     return `<div class="control-label"><span>${escapeHtml(label)}</span>${extra}</div>`;
@@ -44,6 +48,7 @@ function buildControl(node, pDesc, opts, ctx) {
 
     if (opts.role === 'source') return sourceControl(wrap, node, pDesc, label, hint, val, ctx);
     if (pDesc.type === 'model') return modelControl(wrap, node, pDesc, label, hint, val, ctx);
+    if (pDesc.type === 'controls') return modelControlsControl(wrap, node, pDesc, ctx);
     if (pDesc.key === 'seed') return seedControl(wrap, node, pDesc, label, hint, val, ctx);
 
     const isNumeric = pDesc.type === 'range' ||

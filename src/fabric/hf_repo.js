@@ -126,15 +126,24 @@ function authHeaders(token) {
     return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+// A repo is `owner/name` (a model) or `datasets/owner/name` (a dataset): the
+// Hub lists them under /api/models/ and /api/datasets/, and serves a model's
+// files at /owner/name/resolve/ and a dataset's at /datasets/owner/name/resolve/.
+function repoApiPath(repo) {
+    return repo.startsWith('datasets/') ? repo : `models/${repo}`;
+}
+
 /**
- * Every file in a model repo.
- * @returns {Promise<{repo, revision, files: {path, size, sha256}[], bytes}>}
+ * Every file in a repo, or (opts.prefix) every file under one folder of it.
+ * @returns {Promise<{repo, revision, files: {path, size, sha256, oid}[], bytes}>}
+ *   (oid: the file's git blob id, which changes whenever its contents do)
  */
 async function listRepo(repo, opts = {}) {
     const revision = opts.revision || 'main';
     const token = opts.token !== undefined ? opts.token : hfToken();
     const ep = opts.endpoint || hfEndpoint();
-    let url = `${ep}/api/models/${repo}/tree/${encodeURIComponent(revision)}?recursive=true`;
+    const under = opts.prefix ? `/${opts.prefix.split('/').map(encodeURIComponent).join('/')}` : '';
+    let url = `${ep}/api/${repoApiPath(repo)}/tree/${encodeURIComponent(revision)}${under}?recursive=true`;
     const files = [];
     for (let page = 0; url && page < 100; page++) {
         let res;
@@ -154,6 +163,7 @@ async function listRepo(repo, opts = {}) {
                 path: e.path,
                 size: Number((lfs && lfs.size) || e.size || 0),
                 sha256: lfs && typeof lfs.oid === 'string' ? lfs.oid : '',
+                oid: typeof e.oid === 'string' ? e.oid : '',
             });
         }
         const link = res.headers && typeof res.headers.get === 'function' ? (res.headers.get('link') || '') : '';
@@ -370,6 +380,7 @@ module.exports = {
     parseModelSource,
     repoFolder,
     listRepo,
+    resolveUrl,
     readRepoJson,
     checkFileAccess,
     planFiles,

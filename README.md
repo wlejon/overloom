@@ -64,6 +64,16 @@ Click the workspace name at the top left (or press `W`) to choose what to make. 
 
 ![Create Image](docs/screenshots/create-image.png)
 
+### Model controls
+
+Some models can be steered by more than their prompt. Under **Model controls** (or **Voice controls**) the inspector shows what the selected model offers, read from its control pack the first time the model is picked:
+
+- **Krea 2**: dials for detail density, crispness and how stylized the picture is; sliders for composition, color, light, rendering and mood; directions found in the model that nobody has named yet, added one at a time (ones marked *hijack* redraw the scene rather than restyle it); facial affect and mouth shape; an expression word and its strength; and how much of a connected reference picture rides along.
+- **Qwen-Image 2.1**: its attribute sliders, how strongly its text and image streams are gated, and output-norm and prefix scales.
+- **Qwen3-TTS**: a map of real speakers to take a voice from or blend between (Base and CustomVoice), emotion sliders, a feminine–masculine slider, another language's accent and how much of it, and a clip to clone a voice from (Base: connect it to the step's voice clip input).
+
+A control set away from its neutral value is kept with the take; **Reset** puts them all back. The packs live in the Hugging Face dataset `wlejon/bro-controls` (format in `packs/README.md`); each machine downloads the ones it needs into its model folder under `.controls` and picks up republished files the next time it starts.
+
 ### The Stage
 
 - Results fill the Stage. Images fit the window: scroll to zoom about the cursor, drag to pan, double-click or `F` for fit and 1:1. 3D models turn slowly until you drag to orbit (right-drag pans, scroll zooms, double-click reframes).

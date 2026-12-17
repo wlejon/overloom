@@ -11,6 +11,10 @@ const path = require('path');
 const { createMediaValue } = require('../../ir/types.js');
 const { plainSplatCloud } = require('../../ir/splat_cloud.js');
 const { ensureTensorInit } = require('../../fabric/hardware.js');
+const { packIdForClass, openPack, installPack } = require('../packs.js');
+const { renderKrea2 } = require('../families/krea2.js');
+const { armQwenImage, disarmQwenImage } = require('../families/qwen_image.js');
+const { qwenTtsOptions } = require('../families/qwen_tts.js');
 
 function makeGpuTensorFromRgba8(rgba8, width, height) {
     if (!ensureTensorInit() || !bro.tensor || !bro.tensor.available) return null;
@@ -44,6 +48,15 @@ function parseAspectResolution(resStr) {
     return { width: w, height: h };
 }
 
+// Krea 2 (12.9B DiT + Qwen3-VL-4B) and Qwen-Image 2.1 (7.1B + Qwen3-VL-8B) fit
+// a 24 GB card only with the DiT and text encoder quantized to INT8, as their
+// labs load them; the rest load as published.
+function loadOptions(modelDir) {
+    let cls = '';
+    try { cls = String(JSON.parse(fs.readFileSync(path.join(modelDir, 'model_index.json'), 'utf8'))._class_name || ''); } catch (_) {}
+    return /Krea2|QwenImage21/.test(cls) ? { quantizeWeights: true } : {};
+}
+
 // 1. Unified Modern Image Generator (Qwen-Image 2.1, Sana 1.6B/600M, FLUX.1, Krea 2, PixArt-Sigma)
 const MODERN_IMAGE_BLUEPRINT = {
     id: 'image.generate',
@@ -70,6 +83,7 @@ const MODERN_IMAGE_BLUEPRINT = {
         { key: 'steps', label: 'Steps', type: 'number', min: 1, max: 50, step: 1, default: 12 },
         { key: 'guidance', label: 'Guidance', type: 'range', min: 1.0, max: 12.0, step: 0.25, default: 4.5 },
         { key: 'seed', label: 'Seed', type: 'number', min: 0, max: 2147483647, step: 1, default: 42 },
+        { key: 'controls', label: 'Model controls', type: 'controls', modelParam: 'model', default: {} },
     ],
 
     async run(ctx) {
@@ -95,14 +109,15 @@ const MODERN_IMAGE_BLUEPRINT = {
         let pipe = ctx.weightCache ? ctx.weightCache.get(cacheKey) : null;
         if (!pipe) {
             ctx.emitProgress(0, steps + 2, `Loading ${modelName}...`);
-            pipe = bro.diffusion.loadModel(modelDir);
+            pipe = bro.diffusion.loadModel(modelDir, loadOptions(modelDir));
+            if (!pipe || pipe.cancelled) throw Object.assign(new Error('Loading cancelled'), { cancelled: true });
             if (ctx.weightCache) {
                 ctx.weightCache.put(cacheKey, {
                     modelId: modelName,
                     deviceIndex: ctx.deviceIndex,
                     bytes: 6 * 1024 * 1024 * 1024,
                     value: pipe,
-                    dispose: () => { try { if (typeof pipe.unload === 'function') pipe.unload(); } catch (_) {} },
+                    dispose: () => { try { if (typeof pipe.dispose === 'function') pipe.dispose(); } catch (_) {} },
                 });
             }
         }
@@ -140,31 +155,67 @@ const MODERN_IMAGE_BLUEPRINT = {
             }
         }
 
+        // The model's control pack (packs/), when the node turns any of its controls.
+        const values = ctx.params.controls && typeof ctx.params.controls === 'object' ? ctx.params.controls : {};
+        const packId = packIdForClass(modelClass);
+        let pack = packId && ctx.store ? openPack(ctx.store, packId) : null;
+        if (!pack && packId && ctx.store && Object.keys(values).length > 0) {
+            ctx.emitProgress(0, steps + 2, `Fetching the ${packId} controls...`);
+            await installPack(ctx.store, packId);
+            pack = openPack(ctx.store, packId);
+        }
+        const usePack = pack && Object.keys(values).length > 0;
+
+        const previewEvery = Math.max(2, Math.floor(steps / 3));
+        const onStep = (st) => {
+            ctx.checkCancelled();
+            const cur = st.stepIndex || 0;
+            ctx.emitProgress(cur + 1, steps + 2, `${modelName} step ${cur}/${steps}`);
+            if (cur < steps && cur % previewEvery === 0 && typeof st.decode === 'function') {
+                try {
+                    const pv = st.decode();
+                    if (pv && pv.data) {
+                        ctx.emitPreview({
+                            step: cur,
+                            totalSteps: steps,
+                            width: pv.width,
+                            height: pv.height,
+                            rgba: new Uint8Array(pv.data.buffer, pv.data.byteOffset, pv.data.byteLength),
+                        });
+                    }
+                } catch (_) {}
+            }
+        };
+
+        let stack = null;
         try {
             let imgRes;
-            if (typeof pipe.prime === 'function') {
+            if (usePack && modelClass === 'Krea2') {
+                ctx.emitProgress(1, steps + 2, `Priming ${modelName} with its controls...`);
+                let reference = null;
+                if (refImg && refImg.payload && refImg.payload.rgba) {
+                    const rw = refImg.width || refImg.payload.width;
+                    const rh = refImg.height || refImg.payload.height;
+                    reference = { pixels: rgbaToPlanarChw3(refImg.payload.rgba, rw, rh), width: rw, height: rh,
+                        key: refImg.contentHash || `${rw}x${rh}:${refImg.payload.rgba.length}` };
+                }
+                const r = renderKrea2(pipe, pack, values, { prompt: promptText, opts: genOpts, reference, onStep });
+                stack = r.stack;
+                ctx.emitProgress(steps + 1, steps + 2, 'Decoding image...');
+                imgRes = r.image;
+            } else if (typeof pipe.prime === 'function') {
                 ctx.emitProgress(1, steps + 2, `Priming ${modelName} (${modelClass || 'DiT'})...`);
-                const st = pipe.prime(promptText, genOpts);
-                const previewEvery = Math.max(2, Math.floor(steps / 3));
-                while (!st.done) {
-                    ctx.checkCancelled();
-                    st.stepOnce();
-                    const cur = st.stepIndex || 0;
-                    ctx.emitProgress(cur + 1, steps + 2, `${modelName} step ${cur}/${steps}`);
-                    if (cur < steps && cur % previewEvery === 0 && typeof st.decode === 'function') {
-                        try {
-                            const pv = st.decode();
-                            if (pv && pv.data) {
-                                ctx.emitPreview({
-                                    step: cur,
-                                    totalSteps: steps,
-                                    width: pv.width,
-                                    height: pv.height,
-                                    rgba: new Uint8Array(pv.data.buffer, pv.data.byteOffset, pv.data.byteLength),
-                                });
-                            }
-                        } catch (_) {}
+                if (usePack && modelClass === 'QwenImage21') stack = armQwenImage(pipe, pack, values);
+                let st;
+                try {
+                    st = pipe.prime(promptText, genOpts);
+                    while (!st.done) {
+                        ctx.checkCancelled();
+                        st.stepOnce();
+                        onStep(st);
                     }
+                } finally {
+                    if (usePack && modelClass === 'QwenImage21') disarmQwenImage(pipe);
                 }
                 ctx.emitProgress(steps + 1, steps + 2, 'Decoding image...');
                 imgRes = st.decode();
@@ -191,6 +242,7 @@ const MODERN_IMAGE_BLUEPRINT = {
                     tensor,
                     model: modelName,
                     modelClass,
+                    controlStack: stack,
                 }, {
                     width: imgRes.width,
                     height: imgRes.height,
@@ -219,6 +271,7 @@ const QWEN_TTS_BLUEPRINT = {
     description: 'Neural speech synthesis and natural-language voice design via Qwen3-TTS 1.7B / 0.6B.',
     inputs: [
         { name: 'script', label: 'Script Text', modality: 'text', optional: true },
+        { name: 'voiceClip', label: 'Voice to Clone', modality: 'audio', optional: true },
     ],
     outputs: [
         { name: 'audio', label: 'Speech Audio', modality: 'audio' },
@@ -230,6 +283,7 @@ const QWEN_TTS_BLUEPRINT = {
         { key: 'language', label: 'Language', type: 'select', options: ['english', 'chinese', 'japanese', 'korean', 'french', 'german', 'spanish'], default: 'english' },
         { key: 'temperature', label: 'Expressiveness', type: 'range', min: 0.1, max: 1.2, step: 0.05, default: 0.55 },
         { key: 'seed', label: 'Seed', type: 'number', min: 0, max: 2147483647, step: 1, default: 42 },
+        { key: 'controls', label: 'Voice controls', type: 'controls', modelParam: 'model', default: {} },
     ],
 
     async run(ctx) {
@@ -274,6 +328,23 @@ const QWEN_TTS_BLUEPRINT = {
             if (Array.isArray(spk) && spk.length > 0) synthOpts.speaker = spk[0];
         }
         if (instruct) synthOpts.instruct = instruct;
+
+        // The qwen-tts control pack: the voice map, emotion, masculine/feminine,
+        // accent and cloning (models/families/qwen_tts.js).
+        const values = ctx.params.controls && typeof ctx.params.controls === 'object' ? ctx.params.controls : {};
+        const clip = ctx.inputs.voiceClip && ctx.inputs.voiceClip.payload;
+        // A Base checkpoint has no preset voice: it always speaks with a designed one.
+        if (ctx.store && (Object.keys(values).length > 0 || clip || qwen.variant === 'base')) {
+            let pack = openPack(ctx.store, 'qwen-tts');
+            if (!pack) {
+                await installPack(ctx.store, 'qwen-tts');
+                pack = openPack(ctx.store, 'qwen-tts');
+            }
+            const cloneClip = clip && clip.samples ? { samples: clip.samples, sampleRate: clip.sampleRate || 24000 } : null;
+            const extra = qwenTtsOptions(qwen, pack, values, { cloneClip });
+            if (extra.speakerVector) delete synthOpts.speaker;
+            Object.assign(synthOpts, extra);
+        }
 
         const take = qwen.synthesize(scriptInput, synthOpts);
         const samples = take.samples instanceof Float32Array ? take.samples : new Float32Array(take.samples || []);

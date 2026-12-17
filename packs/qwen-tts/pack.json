@@ -1,0 +1,41 @@
+{
+  "format": "overloom-control-pack/1",
+  "family": "qwen-tts",
+  "title": "Qwen3-TTS voice controls",
+  "models": ["Qwen/Qwen3-TTS-12Hz-0.6B-Base", "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice", "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+             "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice", "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"],
+  "source": "audio-research (FINDINGS.md, ACCENT.md) and broworkshop qwen-tts-lab",
+  "spaces": {
+    "xvector": { "dim": 1024, "doc": "the ECAPA speaker x-vector. On Base it is the voice; on CustomVoice a direction is added to the preset's prefill speaker slot (voiceSteer)" },
+    "language": { "dim": 0, "doc": "the language embedding rows; a point in it replaces the selected language's row (languageVector)" }
+  },
+  "banks": {
+    "voice": { "repo": "datasets/wlejon/brosoundml-data", "file": "qwen-tts/qwen_voice_basis.json", "format": "pca-basis", "space": "xvector",
+               "doc": "mean + k orthonormal components with per-axis sigma and the CAMEO speakers' points" },
+    "emotion": { "repo": "datasets/wlejon/brosoundml-data", "file": "qwen-tts/emotion_basis.json", "format": "keyed-dirs", "space": "xvector",
+                 "attribution": "qwen-tts/emotion_basis.ATTRIBUTION.md",
+                 "doc": "contrastive within-speaker directions from CAMEO recordings" },
+    "mascFem": { "repo": "datasets/wlejon/brosoundml-data", "file": "qwen-tts/masc_fem_basis.json", "format": "keyed-dirs", "space": "xvector",
+                 "attribution": "qwen-tts/masc_fem_basis.ATTRIBUTION.md",
+                 "doc": "one acoustic masculine/feminine axis; full.F = -full.M" },
+    "accent": { "derived": "qwen-tts.languages", "format": "pca-basis", "space": "language",
+                "doc": "PCA of the model's own language embedding rows, built at load; no file" }
+  },
+  "controls": [
+    { "id": "voice", "kind": "map", "bank": "voice", "label": "Voice", "units": "sigma",
+      "variants": ["base", "customvoice"], "acts": "prefill", "cost": "stream",
+      "doc": "a point in voice space: mean + sum(coord*std*comp). Snap to a real speaker or drag between them" },
+    { "id": "emotion", "kind": "directions", "bank": "emotion", "label": "Emotion", "min": 0, "max": 5, "step": 0.05, "neutral": 0,
+      "variants": ["base", "customvoice"], "acts": "prefill", "cost": "stream" },
+    { "id": "mascFem", "kind": "directions", "bank": "mascFem", "keys": ["M"], "label": "feminine ↔ masculine",
+      "min": -4, "max": 4, "step": 0.05, "neutral": 0, "variants": ["base", "customvoice"], "acts": "prefill", "cost": "stream" },
+    { "id": "accent", "kind": "map", "bank": "accent", "label": "Accent", "home": "english",
+      "languages": ["english", "chinese", "japanese", "korean", "german", "french", "russian", "portuguese", "spanish", "italian"],
+      "amount": { "min": 0, "max": 2, "step": 0.05, "neutral": 1 }, "acts": "prefill", "cost": "stream",
+      "doc": "speaks the words with another language's accent; amount scales the offset from English" },
+    { "id": "clone", "kind": "reference", "modality": "audio", "label": "Clone a voice", "variants": ["base"],
+      "acts": "prefill", "cost": "stream", "doc": "embedSpeaker on a clip; the x-vector becomes the voice and a point on the map" },
+    { "id": "speaker", "kind": "choice", "source": "qwen-tts.speakers", "label": "Speaker", "variants": ["customvoice"] },
+    { "id": "instruct", "kind": "text", "label": "Voice description", "variants": ["voicedesign"] }
+  ]
+}

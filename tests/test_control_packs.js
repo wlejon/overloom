@@ -1,0 +1,352 @@
+// Overloom Verification — control packs: installing one from a stand-in
+// Hugging Face Hub (with a bank borrowed from another repo), reading its banks,
+// describing it for the inspector, and what the Krea 2, Qwen-Image and
+// Qwen3-TTS runners do with a set of values, on recording stand-in models.
+// Run: bro-headless --grant declared . tests/test_control_packs.js
+
+'use strict';
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const crypto = require('crypto');
+const { ModelStore } = require('../src/fabric/store.js');
+const { handleModelCall } = require('../src/fabric/model_rpc.js');
+const { openPack, readBcd1, describePack, installPack } = require('../src/models/packs.js');
+const { renderKrea2, controlBudget, spliceAdjective, SUPPORTED: KREA_SUPPORTED } = require('../src/models/families/krea2.js');
+const { armQwenImage } = require('../src/models/families/qwen_image.js');
+const { qwenTtsOptions } = require('../src/models/families/qwen_tts.js');
+
+function eq(a, b, what) {
+    const sa = JSON.stringify(a);
+    const sb = JSON.stringify(b);
+    assert(sa === sb, `${what}: expected ${sb}, got ${sa}`);
+}
+function near(a, b, what) { assert(Math.abs(a - b) < 1e-5, `${what}: expected ${b}, got ${a}`); }
+
+const enc = (s) => new TextEncoder().encode(typeof s === 'string' ? s : JSON.stringify(s));
+
+function bcd1(dim, dirs) {
+    const names = Object.keys(dirs);
+    let size = 12;
+    for (const n of names) size += 4 + enc(n).length + 4 + dim * 4;
+    const out = new Uint8Array(size);
+    const dv = new DataView(out.buffer);
+    out.set(enc('BCD1'), 0);
+    dv.setUint32(4, names.length, true);
+    dv.setUint32(8, dim, true);
+    let off = 12;
+    for (const n of names) {
+        const nb = enc(n);
+        dv.setUint32(off, nb.length, true);
+        off += 4;
+        out.set(nb, off);
+        off += nb.length;
+        dv.setFloat32(off, 2.5, true);
+        off += 4;
+        for (let d = 0; d < dim; d++) { dv.setFloat32(off, dirs[n][d], true); off += 4; }
+    }
+    return out;
+}
+
+// A small pack per family, in the published layout.
+function packFiles() {
+    const krea = {
+        format: 'overloom-control-pack/1', family: 'krea2',
+        spaces: { fused: { dim: 4 }, taps: { dim: 12 } },
+        banks: {
+            axes: { file: 'axes.bcd1', format: 'bcd1', space: 'fused', meta: 'meta.json' },
+            atoms: { file: 'atoms.bcd1', format: 'bcd1', space: 'fused', verdicts: 'verdicts.json' },
+            mouth: { file: 'mouth.json', format: 'taps-dirs', space: 'taps' },
+        },
+        controls: [
+            { id: 'dial.pregate', kind: 'dial', label: 'detail density', min: 0.6, max: 2, step: 0.05, neutral: 1, blocks: [1, 3] },
+            { id: 'dial.prescale', kind: 'dial', min: 0.7, max: 1.5, neutral: 1 },
+            { id: 'dial.band', kind: 'dial', layers: [1], min: 0.5, max: 3.5, neutral: 1 },
+            { id: 'axes', kind: 'directions', bank: 'axes', min: -6, max: 6, neutral: 0 },
+            { id: 'atoms', kind: 'directions', bank: 'atoms', min: -6, max: 6, neutral: 0, browse: true },
+            { id: 'mouth', kind: 'directions', bank: 'mouth', keys: ['open'], gain: 2, min: -3, max: 3, neutral: 0 },
+            { id: 'spatial', kind: 'spatial' },
+        ],
+    };
+    const tts = {
+        format: 'overloom-control-pack/1', family: 'qwen-tts',
+        banks: {
+            voice: { file: 'voice.json', format: 'pca-basis', space: 'xvector' },
+            emotion: { repo: 'datasets/wlejon/brosoundml-data', file: 'qwen-tts/emotion_basis.json', format: 'keyed-dirs', space: 'xvector' },
+        },
+        controls: [
+            { id: 'voice', kind: 'map', bank: 'voice', variants: ['base', 'customvoice'] },
+            { id: 'emotion', kind: 'directions', bank: 'emotion', min: 0, max: 5, neutral: 0, variants: ['base', 'customvoice'] },
+            { id: 'accent', kind: 'map', bank: 'accent', home: 'english' },
+        ],
+    };
+    return {
+        'datasets/wlejon/bro-controls': {
+            'krea2/pack.json': enc(krea),
+            'krea2/axes.bcd1': bcd1(4, { 'color.key': [1, 0, 0, 0], 'light.hardness': [0, 1, 0, 0], 'spare': [0, 0, 1, 0] }),
+            'krea2/meta.json': enc({ 'light.hardness': { label: 'soft ↔ hard', category: 'Light', order: 1 },
+                'color.key': { label: 'dark ↔ bright', category: 'Color', order: 0 } }),
+            'krea2/atoms.bcd1': bcd1(4, { 'sae.7': [0, 0, 0, 1], 'sae.9': [0, 0, 0, -1] }),
+            'krea2/verdicts.json': enc({ verdicts: { 9: { v: 'hijack', note: 'inserts a man' } } }),
+            'krea2/mouth.json': enc({ span: 12, gain: 3, axes: { open: Array.from({ length: 12 }, (_, i) => (i === 5 ? 1 : 0)) } }),
+            'qwen-tts/pack.json': enc(tts),
+            'qwen-tts/voice.json': enc({ dim: 3, k: 2, mean: [1, 1, 1], std: [2, 10], comps: [[1, 0, 0], [0, 1, 0]],
+                names: ['low', 'high'], anchors: [[-1, 0], [1, 0.5]], axisName: ['V1', 'V2'] }),
+        },
+        'datasets/wlejon/brosoundml-data': {
+            'qwen-tts/emotion_basis.json': enc({ emotions: ['HAP', 'SAD'], label: { HAP: 'happy', SAD: 'sad' },
+                defaultAlpha: { HAP: 2.5 }, full: { HAP: [0, 0, 1], SAD: [0, -1, 0] } }),
+        },
+    };
+}
+
+function startHub(repos, fetched = []) {
+    const server = http.createServer((req, res) => {
+        const url = decodeURIComponent(req.url.split('?')[0]);
+        const tree = /^\/api\/(datasets\/[^/]+\/[^/]+)\/tree\/main(?:\/(.*))?$/.exec(url);
+        if (tree && repos[tree[1]]) {
+            const under = tree[2] ? `${tree[2]}/` : '';
+            const list = Object.entries(repos[tree[1]]).filter(([p]) => p.startsWith(under))
+                .map(([p, body]) => ({ type: 'file', path: p, size: body.length,
+                    oid: crypto.createHash('sha1').update(body).digest('hex'),
+                    lfs: { oid: crypto.createHash('sha256').update(body).digest('hex'), size: body.length } }));
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify(list));
+            return;
+        }
+        const file = /^\/(datasets\/[^/]+\/[^/]+)\/resolve\/main\/(.+)$/.exec(url);
+        if (file && repos[file[1]] && repos[file[1]][file[2]]) {
+            const body = repos[file[1]][file[2]];
+            fetched.push(file[2]);
+            res.writeHead(200, { 'content-length': String(body.length) });
+            res.end(Buffer.from(body));
+            return;
+        }
+        res.writeHead(404, { 'x-error-code': 'RepoNotFound' });
+        res.end('no');
+    });
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port })));
+}
+
+// A folder the store takes for an installed model of `family`.
+function fakeModel(dir, files) {
+    fs.mkdirSync(dir, { recursive: true });
+    for (const [name, text] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+        fs.writeFileSync(path.join(dir, name), text);
+    }
+}
+
+async function installAndDescribe(root) {
+    const repos = packFiles();
+    const fetched = [];
+    const { server, port } = await startHub(repos, fetched);
+    try {
+        const installDir = path.join(root, 'models');
+        fakeModel(path.join(installDir, 'krea-2-turbo'), {
+            'model_index.json': JSON.stringify({ _class_name: 'Krea2Pipeline' }),
+            'transformer/diffusion_pytorch_model.safetensors': 'x'.repeat(64),
+        });
+        fakeModel(path.join(installDir, 'tts-base'), {
+            'config.json': JSON.stringify({ tts_model_type: 'base' }),
+            'model.safetensors': 'x'.repeat(64),
+        });
+        const store = new ModelStore({ installDir, hfEndpoint: `http://127.0.0.1:${port}` });
+        store.getSearchDirs = () => [installDir];
+
+        const res = await handleModelCall(store, 'describeControls', { model: 'krea-2-turbo' }, () => {}, 'local');
+        assert(res.pack, `krea2 pack described: ${JSON.stringify(res)}`);
+        const ids = res.pack.controls.map((c) => c.key);
+        assert(ids.includes('axes') && ids.includes('dial.band') && !ids.includes('spatial'),
+            `only the controls the runner applies: ${ids}`);
+        const axes = res.pack.controls.find((c) => c.key === 'axes');
+        eq(axes.items.map((i) => i.key), ['axes:color.key', 'axes:light.hardness'], 'named axes, in meta order, unlabelled ones left out');
+        eq([axes.items[1].label, axes.items[1].group], ['soft ↔ hard', 'Light'], 'axis label and category from meta');
+        const atoms = res.pack.controls.find((c) => c.key === 'atoms');
+        eq(atoms.items.map((i) => [i.name, i.verdict || '']), [['sae.7', ''], ['sae.9', 'hijack']], 'atoms carry verdicts');
+        assert(fs.existsSync(path.join(installDir, '.controls', 'krea2', 'axes.bcd1')), 'pack files under .controls');
+        assert(!store.scanInstalled().some((m) => m.id.includes('.controls')), 'the packs are not models');
+
+        const tts = await handleModelCall(store, 'describeControls', { model: 'tts-base' }, () => {}, 'local');
+        eq(tts.variant, 'base', `TTS variant from config.json (${JSON.stringify(tts)})`);
+        const emo = tts.pack.controls.find((c) => c.key === 'emotion');
+        eq(emo.items.map((i) => [i.key, i.label, i.preset ?? null]), [['emotion:HAP', 'happy', 2.5], ['emotion:SAD', 'sad', null]],
+            'emotion directions from the borrowed bank');
+        const voice = tts.pack.controls.find((c) => c.key === 'voice');
+        eq([voice.k, voice.anchors.map((a) => a.name)], [2, ['low', 'high']], 'voice map anchors');
+        assert(fs.existsSync(path.join(installDir, '.controls', 'qwen-tts', '_repos', 'datasets', 'wlejon', 'brosoundml-data',
+            'qwen-tts', 'emotion_basis.json')), 'borrowed bank under _repos');
+
+        const none = await handleModelCall(store, 'describeControls', { model: 'nothing-here' }, () => {}, 'local');
+        eq([none.pack, none.code], [null, 'not-installed'], 'no model, no pack');
+
+        // A pack republished: installing again fetches only the files that changed.
+        const krea = repos['datasets/wlejon/bro-controls'];
+        const manifest = JSON.parse(new TextDecoder().decode(krea['krea2/pack.json']));
+        manifest.title = 'Krea 2, revised';
+        krea['krea2/pack.json'] = new TextEncoder().encode(JSON.stringify(manifest));
+        fetched.length = 0;
+        const [a, b] = [installPack(store, 'krea2'), installPack(store, 'krea2')];
+        assert(a === b, 'a second install while one runs joins it');
+        await a;
+        eq(fetched, ['krea2/pack.json'], 'only the changed manifest is downloaded again');
+        eq(openPack(store, 'krea2').manifest.title, 'Krea 2, revised', 'the revised manifest is read');
+        assert(fs.existsSync(path.join(installDir, '.controls', 'krea2', 'axes.bcd1')), 'unchanged banks kept');
+        return store;
+    } finally {
+        server.close();
+    }
+}
+
+function banks(store) {
+    const pack = openPack(store, 'krea2');
+    const b = readBcd1(pack.bankPath('axes'));
+    eq([b.dim, b.names], [4, ['color.key', 'light.hardness', 'spare']], 'bcd1 header');
+    eq(Array.from(b.vectors.get('light.hardness')), [0, 1, 0, 0], 'bcd1 vector');
+    eq(b.scales.get('spare'), 2.5, 'bcd1 scale');
+    eq(describePack(pack).controls.some((c) => c.key === 'spatial'), true, 'describe without a runner keeps every control');
+    near(controlBudget(1), 10.8, 'stack budget at band 1');
+    near(controlBudget(0.5), 4.95, 'stack budget at band 0.5');
+    eq(spliceAdjective('a studio portrait of a woman with red hair', 'laughing'),
+        'a studio portrait of a laughing woman with red hair', 'expression word goes before the subject');
+    assert(KREA_SUPPORTED.includes('expression'), 'krea2 applies expression');
+    console.log('[ok] banks read');
+}
+
+// A stand-in Krea 2 pipeline that records what it is asked.
+function fakeKrea(steps) {
+    const calls = [];
+    const hidden = 2;
+    const pipe = {
+        calls,
+        krea2NumLayers: () => 4,
+        krea2HiddenSize: () => hidden,
+        loadControlDictionary: (p, o) => calls.push(['dict', path.basename(p), o.merge]),
+        clearControl: () => calls.push(['clear']),
+        setControlBudget: (b) => calls.push(['budget', Number(b.toFixed(3))]),
+        setControl: (m) => calls.push(['set', m]),
+        controlNorm: () => ({ norm: 1, budget: 10, clamped: false, scale: 1 }),
+        krea2SetGateScale: (t, i, lo, hi) => calls.push(['gate', t, i, lo, hi]),
+        krea2SetGateMask: () => {},
+        krea2EncodePromptTaps: () => ({
+            embeds: { rows: 24, cols: 1, data: Float32Array.from({ length: 24 }, () => 1) },
+            mask: { rows: 2, cols: 1, data: Float32Array.from([1, 0]) },
+        }),
+        krea2TimeMod: () => ({ mod: { data: Float32Array.from({ length: 6 * hidden }, (_, i) => i + 1) } }),
+        krea2SetModDelta: (d, lo, hi) => calls.push(['mod', d ? Array.from(d.data) : null, lo, hi]),
+        krea2PrimeFromTaps: (embeds, mask) => { calls.push(['primeTaps', Array.from(embeds.data)]); return state(); },
+        prime: (prompt) => { calls.push(['prime', prompt]); return state(); },
+    };
+    function state() {
+        let i = 0;
+        return {
+            get done() { return i >= steps; },
+            get stepIndex() { return i; },
+            krea2StepTimestep: () => 1 - i / steps,
+            stepOnce: () => { i++; calls.push(['step', i]); },
+            decode: () => ({ width: 8, height: 8, data: new Uint8Array(256) }),
+        };
+    }
+    return pipe;
+}
+
+function kreaRunner(store) {
+    const pack = openPack(store, 'krea2');
+    const plain = fakeKrea(2);
+    renderKrea2(plain, pack, { 'axes:color.key': 1.5, 'atoms:sae.7': -2 }, { prompt: 'a fox', opts: {} });
+    eq(plain.calls.filter((c) => c[0] === 'dict'), [['dict', 'axes.bcd1', false], ['dict', 'atoms.bcd1', true]], 'fused banks loaded once, merged');
+    eq(plain.calls.find((c) => c[0] === 'set'), ['set', { 'color.key': 1.5, 'sae.7': -2 }], 'fused directions in one setControl');
+    assert(plain.calls.some((c) => c[0] === 'prime') && !plain.calls.some((c) => c[0] === 'primeTaps'), 'plain directions prime from the prompt');
+    assert(!plain.calls.some((c) => c[0] === 'mod'), 'no dial, no mod delta');
+    renderKrea2(plain, pack, {}, { prompt: 'a fox', opts: {} });
+    eq(plain.calls.filter((c) => c[0] === 'dict').length, 2, 'banks are not reloaded');
+
+    const taps = fakeKrea(2);
+    renderKrea2(taps, pack, { 'dial.band': 2, 'mouth:open': 1 }, { prompt: 'a fox', opts: {} });
+    const primed = taps.calls.find((c) => c[0] === 'primeTaps')[1];
+    // token 0 is valid (12 layers x 1 col): layer 1 doubled by the band; mouth adds 1*2*3 at row 5.
+    eq([primed[0], primed[1], primed[5], primed[12 + 5]], [1, 2, 7, 1], 'band scales layer 1, mouth adds to valid rows only');
+    eq(taps.calls.find((c) => c[0] === 'budget'), ['budget', 10.8], 'budget follows the band, capped at 1');
+
+    const dial = fakeKrea(3);
+    renderKrea2(dial, pack, { 'dial.pregate': 1.5, 'dial.prescale': 0.5 }, { prompt: 'a fox', opts: {} });
+    const mods = dial.calls.filter((c) => c[0] === 'mod');
+    eq(mods.length, 4, 'a mod delta every step, then cleared');
+    eq(mods[0], ['mod', [-0.5, -1, 0, 0, 2.5, 3, 0, 0, 0, 0, 0, 0], 1, 3], 'prescale on chunk 0, pregate on chunk 2, over the pack\'s blocks');
+    eq(mods[3], ['mod', null, 1, 3], 'mod delta cleared after the render');
+    eq(dial.calls.filter((c) => c[0] === 'gate').pop(), ['gate', 1, 1, 0, 4], 'gates back to 1 after the render');
+    console.log('[ok] krea2 runner');
+}
+
+function qwenImageRunner() {
+    const calls = [];
+    const pipe = new Proxy({}, {
+        get: (_, k) => {
+            if (k === 'qwenImage21NumLayers') return () => 32;
+            if (k === 'qwenImage21HiddenSize') return () => 3;
+            if (k === 'controlNorm') return () => ({ norm: 0 });
+            if (k === '__overloomPack') return undefined;
+            return (...a) => calls.push([k, ...a]);
+        },
+        set: () => true,
+    });
+    const pack = { dir: 'x', bankPath: () => 'axes.bcd1' };
+    armQwenImage(pipe, pack, { 'axes:light.key': 2, 'gate.attnImg': 0.5, normOut: 0.1, prefixV: 0.4 });
+    eq(calls.find((c) => c[0] === 'setControl'), ['setControl', { 'light.key': 2 }], 'qwen-image axes');
+    eq(calls.find((c) => c[0] === 'qwenImage21AddGateScaleRows'), ['qwenImage21AddGateScaleRows', 1, 0.5, 1, 1, 0, 32], 'gate rows');
+    eq(calls.find((c) => c[0] === 'qwenImage21AddPrefixKvScale'), ['qwenImage21AddPrefixKvScale', 0, 32, 1, 0.4, null], 'prefix V');
+    const norm = calls.filter((c) => c[0] === 'qwenImage21SetNormOutScaleDelta').pop()[1];
+    eq([norm.cols, Array.from(norm.data).map((v) => Number(v.toFixed(3)))], [3, [0.1, 0.1, 0.1]], 'norm_out delta');
+    console.log('[ok] qwen-image runner');
+}
+
+function ttsRunner(store) {
+    const pack = openPack(store, 'qwen-tts');
+    const langs = { english: [1, 0], russian: [0, 1] };
+    const base = { variant: 'base', languageEmbedding: (n) => Float32Array.from(langs[n]) };
+    const o = qwenTtsOptions(base, pack, { voice: [1, 0.5], 'emotion:HAP': 2, accent: { language: 'russian', amount: 0.5 } });
+    // mean [1,1,1] + 1*2*[1,0,0] + 0.5*10*[0,1,0] + 2*[0,0,1]
+    eq(Array.from(o.xvector), [3, 6, 3], 'Base: the designed x-vector with emotion folded in');
+    eq(Array.from(o.languageVector), [0.5, 0.5], 'accent halfway from English');
+    eq(Array.from(qwenTtsOptions(base, pack, {}).xvector), [1, 1, 1], 'Base with nothing set speaks the mean voice');
+
+    const cv = { variant: 'customvoice' };
+    const c1 = qwenTtsOptions(cv, pack, { 'emotion:SAD': 1 });
+    eq([c1.speakerVector, Array.from(c1.voiceSteer)], [undefined, [0, -1, 0]], 'CustomVoice: emotion steers the preset');
+    const c2 = qwenTtsOptions(cv, pack, { voice: [0, 0] });
+    eq(Array.from(c2.speakerVector), [1, 1, 1], 'CustomVoice: a designed voice replaces the preset');
+    const vd = qwenTtsOptions({ variant: 'voicedesign' }, pack, { 'emotion:HAP': 2 });
+    eq(Object.keys(vd), [], 'VoiceDesign takes only its instruction');
+
+    const cloned = qwenTtsOptions({ variant: 'base', embedSpeaker: () => Float32Array.from([9, 9, 9]) }, pack,
+        { 'emotion:HAP': 1 }, { cloneClip: { samples: new Float32Array(4), sampleRate: 24000 } });
+    eq(Array.from(cloned.xvector), [9, 9, 10], 'a cloned voice carries the emotion too');
+    console.log('[ok] qwen-tts runner');
+}
+
+async function main() {
+    const root = path.join(os.tmpdir(), `overloom-control-packs-${Date.now()}`);
+    fs.mkdirSync(root, { recursive: true });
+    try {
+        const store = await installAndDescribe(root);
+        console.log('[ok] packs install and describe');
+        banks(store);
+        kreaRunner(store);
+        qwenImageRunner();
+        ttsRunner(store);
+    } finally {
+        try { fs.rmSync(root, { recursive: true, force: true }); } catch (_) {}
+    }
+    console.log('test_control_packs: all passed');
+}
+
+let done = false;
+let failure = null;
+main().catch((e) => {
+    console.error(e && e.stack ? e.stack : e);
+    failure = e;
+}).then(() => { done = true; });
+assert(waitUntil(() => done, 60000), 'test_control_packs timed out');
+if (failure) assert(false, String(failure && failure.message ? failure.message : failure));

@@ -23,6 +23,7 @@ class Inspector {
         this.subEl = rootEl.querySelector('#inspector-sub');
         this.body = rootEl.querySelector('#inspector-body');
         this.advancedOpen = false;
+        this.foldState = new Map();
     }
 
     _ctx() {
@@ -30,6 +31,9 @@ class Inspector {
             edit: (node, key, value, opts) => this.app.editParam(node, key, value, opts),
             installedModels: (mod) => this.app.collectInstalledModels(mod),
             addModel: (opts) => this.app.openAddModel(opts),
+            describeControls: (model) => this.app.describeModelControls(model),
+            rerender: () => this.render(),
+            foldState: this.foldState,
         };
     }
 

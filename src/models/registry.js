@@ -216,6 +216,7 @@ function createStarterFlow(template = 'create-image', preferredModel = null) {
             { nodeId: nMusic.id, key: 'texture', label: 'Texture', advanced: true },
             { nodeId: nMusic.id, key: 'percussion', label: 'Percussion', advanced: true },
             { nodeId: nMusic.id, key: 'seed', label: 'Seed', advanced: true, hint: 'Taken when it starts.' },
+            { nodeId: nMusic.id, key: 'score', label: 'Lock to a score (ABC)', advanced: true },
         ];
         return g;
     }

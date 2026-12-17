@@ -30,6 +30,7 @@ class LiveDeck {
                 <div class="live-head">
                     <span class="live-dot"></span>
                     <span class="live-title">Live</span>
+                    <span class="live-locked" title="Its tempo is the score's Q:, and changes bridge on its beat">locked to the score</span>
                     <span class="live-clock">0:00</span>
                 </div>
                 <div class="live-now">Not playing</div>
@@ -56,6 +57,8 @@ class LiveDeck {
         const q = (s) => this.root.querySelector(s);
         this.dot = q('.live-dot');
         this.titleEl = q('.live-title');
+        this.lockedEl = q('.live-locked');
+        this.lockedEl.style.display = 'none';
         this.clockEl = q('.live-clock');
         this.nowEl = q('.live-now');
         this.nextEl = q('.live-next');
@@ -103,7 +106,7 @@ class LiveDeck {
         this.playBtn.classList.toggle('btn-primary', !this.playing);
         this.dot.className = `live-dot ${status}`;
         this.branchBtn.disabled = !this.playing;
-        if (!this.playing) { this.branchList.innerHTML = ''; this._branchKey = ''; }
+        if (!this.playing) { this.branchList.innerHTML = ''; this._branchKey = ''; this.lockedEl.style.display = 'none'; }
         if (status === 'idle') { this.nowEl.textContent = 'Press Play to start the stream'; this.nextEl.textContent = ''; }
         if (status === 'starting') this.nowEl.textContent = detail || 'Starting…';
         if (status === 'error') { this.nowEl.textContent = 'It stopped'; this.nextEl.textContent = detail; }
@@ -121,6 +124,7 @@ class LiveDeck {
         this.state = state;
         for (const c of state.chunks || []) this.history.set(c.index, { tag: c.tag, how: c.how, change: c.change });
         if (this.status === 'starting') this.setStatus('playing');
+        this.lockedEl.style.display = state.scoreLocked ? '' : 'none';
         this._renderText();
         this._renderBranches();
         this._drawLane();

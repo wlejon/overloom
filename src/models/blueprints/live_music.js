@@ -197,6 +197,8 @@ const YUE2_ENDLESS_BLUEPRINT = {
         { key: 'pace', label: 'Pace', type: 'select', options: ['steady', 'quick'], default: 'steady',
             hint: 'Steady: 10 s parts. Quick: 5 s parts that turn mid-part, for a pad dragged as it plays. Taken when it starts.' },
         { key: 'seed', label: 'Seed', type: 'number', min: 1, max: 1000000, step: 1, default: 1, hint: 'Taken when it starts.' },
+        { key: 'score', label: 'Score (ABC)', type: 'textarea', default: '',
+            hint: 'An ABC score to lock to: its Q: is the tempo, and style changes bridge on its beat. Empty: free tempo.' },
     ],
 
     async start(ctx) {
@@ -212,6 +214,8 @@ const YUE2_ENDLESS_BLUEPRINT = {
 
         let style = styleOf(ctx.params, ctx.inputs);
         let knobs = knobsOf(ctx.params);
+        const scoreOf = (params) => String(params.score || '').trim() || null;
+        let score = scoreOf(ctx.params);
         // Wired tags steer it in place of the style text; `sig` spots a new blend.
         const tagsOf = (inputs) => {
             const v = inputs && inputs.tags;
@@ -232,13 +236,13 @@ const YUE2_ENDLESS_BLUEPRINT = {
             const now = Date.now();
             if (!st || (!force && now - lastState < 250)) return;
             lastState = now;
-            ctx.emitState(Object.assign(stateOf(st, planned), { chunkSeconds }));
+            ctx.emitState(Object.assign(stateOf(st, planned), { chunkSeconds, scoreLocked: Boolean(score) }));
         };
 
         st = yue.endless(Object.assign({}, PACES[pace], {
             vae,
             seed: Math.max(1, Math.floor(Number(ctx.params.seed) || 1)),
-            target: tags ? { tagEmbeds: tags.embeds, tag: tags.tag, knobs } : { style, tag: tagOf(style), knobs },
+            target: Object.assign(tags ? { tagEmbeds: tags.embeds, tag: tags.tag, knobs } : { style, tag: tagOf(style), knobs }, score ? { score } : {}),
             keepSeconds: 120,
             // Handed out this far ahead of the playhead the studio reports: past a
             // worker hop, a 100 ms tick and any layout or GC on the page thread.
@@ -287,6 +291,8 @@ const YUE2_ENDLESS_BLUEPRINT = {
                 for (const k of Object.keys(nextKnobs)) if (nextKnobs[k] !== knobs[k]) moved[k] = nextKnobs[k];
                 knobs = nextKnobs;
                 if (Object.keys(moved).length) st.setKnobs(moved);
+                const nextScore = scoreOf(params);
+                if (nextScore !== score) { score = nextScore; st.setScore(score); }
                 pushState(true);
             },
             setPlayhead(samples) {

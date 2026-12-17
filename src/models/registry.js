@@ -45,6 +45,7 @@ const {
     CLAP_BLUEPRINT,
     VECTOR_COSINE_BLUEPRINT,
     IMAGE_METER_BLUEPRINT,
+    CLIP_BLUEPRINT,
 } = require('./blueprints/meters.js');
 const { MINT_BLUEPRINT, SAVED_BLUEPRINT } = require('./blueprints/mint.js');
 const { YUE2_ENDLESS_BLUEPRINT, MUSIC_TAGS_BLUEPRINT } = require('./blueprints/live_music.js');
@@ -125,6 +126,7 @@ function createDefaultRegistry() {
        .register(CLAP_BLUEPRINT)
        .register(VECTOR_COSINE_BLUEPRINT)
        .register(IMAGE_METER_BLUEPRINT)
+       .register(CLIP_BLUEPRINT)
        .register(MINT_BLUEPRINT)
        .register(SAVED_BLUEPRINT);
     return reg;
@@ -357,6 +359,39 @@ function createStarterFlow(template = 'create-image', preferredModel = null) {
             { nodeId: mint.id, key: 'name', label: 'Keep the direction as', advanced: true },
             { nodeId: from.id, key: 'controls', label: 'The example as is', advanced: true },
             { nodeId: tts.id, key: 'seed', label: 'Seed', advanced: true },
+        ];
+        return g;
+    }
+
+    if (template === 'image-dials') {
+        // A research flow for a model's dials: one picture, measured as CLIP sees its
+        // style and by its own statistics; Variations over a dial charts what it does.
+        const g = new FlowGraph({ name: 'Image Dials (Krea 2)' });
+        const gen = g.addNode({
+            id: 'gen_1', blueprint: 'image.generate', title: 'Picture', x: 60, y: 160,
+            params: {
+                model: preferredModel || 'krea-2-turbo',
+                prompt: 'a photograph of a red fox resting in a snowy birch forest at dawn, 85mm lens',
+                negative: '', resolution: '512x512', steps: 8, guidance: 1, seed: 42, controls: {},
+            },
+        });
+        const style = g.addNode({
+            id: 'style_1', blueprint: 'meter.clip', title: 'Stylized', x: 400, y: 40,
+            params: { prompt: 'a stylized painterly illustration', against: 'a realistic photograph', report: 'similarity' },
+        });
+        const sharp = g.addNode({ id: 'sharp_1', blueprint: 'meter.image', title: 'Sharpness', x: 400, y: 200, params: { stat: 'sharpness' } });
+        const colour = g.addNode({ id: 'colour_1', blueprint: 'meter.image', title: 'Colourfulness', x: 400, y: 340, params: { stat: 'colourfulness' } });
+        for (const m of [style, sharp, colour]) g.addEdge({ fromNode: gen.id, fromPort: 'image', toNode: m.id, toPort: 'image' });
+        g.stage.primaryNodeId = gen.id;
+        g.promoted = [
+            { nodeId: gen.id, key: 'prompt', label: 'Prompt', role: 'prompt' },
+            { nodeId: gen.id, key: 'model', label: 'Model' },
+            { nodeId: gen.id, key: 'controls', label: 'Model controls', hint: 'Make variations over any of these to chart what it does.' },
+            { nodeId: style.id, key: 'prompt', label: 'Measure: looks like' },
+            { nodeId: style.id, key: 'against', label: 'Rather than' },
+            { nodeId: gen.id, key: 'seed', label: 'Seed', advanced: true },
+            { nodeId: gen.id, key: 'steps', label: 'Steps', advanced: true },
+            { nodeId: gen.id, key: 'resolution', label: 'Size', advanced: true },
         ];
         return g;
     }

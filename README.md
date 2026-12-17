@@ -63,6 +63,7 @@ Click the workspace name at the top left (or press `W`) to choose what to make. 
 - **Image to 3D**: describe an object; it is pictured, cut out of its backdrop and rebuilt as a 3D Gaussian splat you can orbit on the Stage and export as `.ply` (TripoSplat).
 - **Endless Music**: music that never ends and goes where you steer it (YuE2, with its VAE beside it). **Play** starts it; type another style and press **Steer** (or `Ctrl+Enter`, or pause typing) and the Stage shows which part will be in the new style and when it is heard; the **Feel** sliders (energy, mood, acoustic to electronic, how full the band is, warmth, groove) change it as it plays. **Vary** starts a different piece. **Keep 30 s** (`K`) keeps what you just heard as a stereo take, also after Stop, to play again or export as WAV.
 - **Music Pad**: four styles on the corners of a pad on the Stage. Drag the puck between them while the music plays and it moves there within a few seconds (each style is YuE2's own embedding of its words, blended by where the puck is). Rename a corner in the inspector to change what it plays.
+- **Image Dials**: a picture measured as you turn a model's dials. Make variations over any of its controls (Krea 2's literal ↔ stylized, crispness, gates, a named direction) and chart how stylized CLIP finds it, how sharp and how colourful.
 - **Voice Blend**: two voices from the voice map, a blend between them, the blend spoken, and how alike the speech is to each voice. Make variations over **A ↔ B** to chart the voice moving from one to the other (Qwen3-TTS 0.6B Base, for its speaker encoder).
 - **Voice Direction**: mint a change from two examples of one voice (as is, and made cheerful), carry it to another speaker, and speak it. Make variations over **How much of the change** to chart how cheerful CLAP hears it and whether it still sounds like that speaker.
 - **Music Map**: about forty styles laid out by how YuE2 itself hears them, so neighbours sound alike. Put up to four spots down among them (click to add, drag to move, double-click to remove) and the music goes to the styles near the spots. The styles on the map are a list you can edit under Advanced.
@@ -86,7 +87,7 @@ A control set away from its neutral value is kept with the take; **Reset** puts 
 - While a run goes, a panel shows each step, where it runs, its progress and the elapsed time, with **Cancel** (or `Esc`). A run that fails shows what failed and why, with **Try again** and **Show in Flow**.
 - **Look** settings (exposure, contrast, saturation, vignette) change the shown image at once on the GPU, also for images made on a server, without running again.
 - Every run is kept as a take in the strip under the Stage. Picking one shows its result and puts its settings back without running anything; **Vary** (`V`) runs again with a new seed.
-- **Variations** (in the command palette) runs the flow 4 to 12 times, over seeds or over any number in the flow from one value to another. It shows each result side by side, as a picture or as audio to play. Every measure in the flow is charted against the value, and the best by the first meter is marked. **Use this one** puts that version on the Stage as a take.
+- **Variations** (in the command palette) runs the flow 4 to 12 times, over seeds or over any number in the flow from one value to another. That includes each of a model's controls: its dials and named directions, read from its control pack. It shows each result side by side, as a picture or as audio to play. Every measure in the flow is charted against the value, and the best by the first meter is marked. **Use this one** puts that version on the Stage as a take.
 
 ![Voice & Speech](docs/screenshots/voice.png)
 
@@ -110,6 +111,7 @@ Some steps pass a **vector** rather than media: a point in a model's own space, 
 **Meters** measure what another step made, so Variations can chart it:
 - **Voice Match**: how alike two voices are, as the cosine of their speaker x-vectors (1 is the same voice). It compares the speech with a clip of the voice or with a voice vector, and needs a Qwen3-TTS Base checkpoint.
 - **Sounds Like (CLAP)**: how close audio is to a description. It reports either the raw similarity, or its share against the descriptions it should not be.
+- **Looks Like (CLIP)**: how close a picture is to a description, by CLIP ViT-L/14 on its centred square. It reports the similarity, or its share against the alternatives. It needs a `clip-vit-l-14` folder, and borrows SD 1.5's tokenizer when that folder has none of its own.
 - **Vector Match**: the cosine of two vectors of one space.
 - **Picture Meter**: brightness, contrast, saturation, colourfulness or sharpness. All five are kept in its detail.
 

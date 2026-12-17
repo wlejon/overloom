@@ -90,7 +90,8 @@ function disposeTensors(results) {
  * @param {FabricHub} hub
  * @param {FlowGraph} graph
  * @param {Object} spec - { mode: 'seeds'|'values'|'range', count, targetNodeId, paramKey,
- *   values?, from?, to?, step?, signal?, onCandidate?(cand, done, total) }
+ *   subKey? (one key inside an object param, such as a model control), label? (what is
+ *   varied, for people), values?, from?, to?, step?, signal?, onCandidate?(cand, done, total) }
  */
 async function runBranchSweep(hub, graph, spec = {}) {
     const count = Math.max(2, Math.min(24, Math.round(spec.count || 4)));
@@ -124,7 +125,14 @@ async function runBranchSweep(hub, graph, spec = {}) {
         if (spec.signal && spec.signal.aborted) break;
         const val = values[i];
         const variant = FlowGraph.fromJSON(baseSnap);
-        if (targetNodeId && variant.getNode(targetNodeId)) variant.setNodeParam(targetNodeId, paramKey, val);
+        const vnode = targetNodeId ? variant.getNode(targetNodeId) : null;
+        if (vnode && spec.subKey) {
+            // One control inside an object param (a model's `controls`).
+            const cur = vnode.params[paramKey] && typeof vnode.params[paramKey] === 'object' ? vnode.params[paramKey] : {};
+            variant.setNodeParam(targetNodeId, paramKey, Object.assign({}, cur, { [spec.subKey]: val }));
+        } else if (vnode) {
+            variant.setNodeParam(targetNodeId, paramKey, val);
+        }
 
         const res = await hub.runFlow(variant, { runId: `sweep_${Date.now().toString(36)}_${i}` });
         if (res.cancelled) break;
@@ -137,9 +145,11 @@ async function runBranchSweep(hub, graph, spec = {}) {
 
         const cand = {
             index: i,
-            label: `${paramKey}=${val}`,
+            label: `${spec.subKey || paramKey}=${val}`,
             targetNodeId,
             paramKey,
+            subKey: spec.subKey || null,
+            valueLabel: spec.label || null,
             value: val,
             score: ranker ? ranker.value : null,
             scoreLabel: ranker ? ranker.label : '',

@@ -430,6 +430,8 @@ class ModelStore {
 
 function inferFamily(id, files) {
     const s = (id + ' ' + files.map((f) => f.rel).join(' ')).toLowerCase();
+    // A folder of LoRAs (no model_index.json or config.json of its own) adapts a model; it is not one.
+    if (/lora/.test(String(id).toLowerCase()) && !files.some((f) => /(^|[\\/])(model_index|config)\.json$/i.test(f.rel))) return 'lora';
     if (s.includes('qwen-image')) return 'qwen-image';
     if (s.includes('triposplat')) return 'triposplat';
     if (s.includes('qwen3-tts')) return 'tts';

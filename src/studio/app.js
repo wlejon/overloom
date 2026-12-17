@@ -155,6 +155,7 @@ class OverloomApp {
             onRunSweep: (spec, onCandidate) => runBranchSweep(this.hub, this.graph, Object.assign({}, spec, { onCandidate })),
             onPromote: (cand) => this._promoteSweepCandidate(cand),
             blueprintOf: (node) => this.hub.blueprints.get(node.blueprint) || null,
+            describeControls: (model) => this.describeModelControls(model),
         });
         this.cmdPalette = new CommandPalette(q('#cmd-backdrop'));
         this.launcher = new WorkspaceLauncher(q('#launcher-backdrop'), { onPick: (id) => this.openWorkspace(id) });
@@ -356,7 +357,10 @@ class OverloomApp {
     _newSession(id) {
         const mod = id === 'voice-speech' ? 'audio' : ['endless-music', 'music-pad', 'music-map'].includes(id) ? 'music' : 'image';
         // Voice Blend and Voice Direction need a Base checkpoint (its speaker encoder), so it keeps the one it names.
-        const best = id === 'edit-image' ? 'qwen-image-2.1' : ['voice-blend', 'voice-direction'].includes(id) ? null : this._pickBestModel(mod);
+        // Image Dials wants a model with controls: Krea 2 when it is here.
+        const kreas = id === 'image-dials' ? this.collectInstalledModels('image').filter((m) => /krea-2/i.test(m.id)) : [];
+        const krea = kreas.find((m) => /turbo/i.test(m.id)) || kreas[0] || null;
+        const best = id === 'edit-image' ? 'qwen-image-2.1' : ['voice-blend', 'voice-direction'].includes(id) ? null : krea ? krea.id : this._pickBestModel(mod);
         const graph = createStarterFlow(id, best);
         this._syncBestAvailableModels(graph);
         return {

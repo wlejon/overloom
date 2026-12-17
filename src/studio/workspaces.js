@@ -29,6 +29,13 @@ const WORKSPACES = [
         needs: [{ modality: 'audio', label: 'a voice model' }],
     },
     {
+        id: 'image-dials',
+        title: 'Image Dials',
+        icon: '◎',
+        description: 'A picture measured as you turn a model\'s dials: make variations over any control and chart how stylized CLIP finds it, how sharp and how colourful.',
+        needs: [{ modality: 'image', label: 'an image model with controls (Krea 2)' }],
+    },
+    {
         id: 'voice-blend',
         title: 'Voice Blend',
         icon: '⇄',

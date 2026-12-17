@@ -77,6 +77,7 @@ class SweepModal {
         if (graph) {
             this.graph = graph;
             this._fillTargets(graph);
+            this._readControls(graph);
         }
         this.root.classList.add('open');
     }
@@ -93,6 +94,7 @@ class SweepModal {
             if (!bp || !Array.isArray(bp.params)) continue;
             const title = (node.title && node.title !== node.blueprint ? node.title : bp.title) || node.id;
             for (const p of bp.params) {
+                if (p.type === 'controls') { out.push(...this._controlTargets(node, p, title)); continue; }
                 if (p.type !== 'range' && p.type !== 'number') continue;
                 if (p.key === 'seed') continue;
                 const cur = Number(node.params && node.params[p.key] != null ? node.params[p.key] : p.default);
@@ -102,6 +104,56 @@ class SweepModal {
             }
         }
         return out;
+    }
+
+    /**
+     * A model's controls as targets: its dials and named directions (and any direction
+     * of a large bank that is set), once its control pack has been read (_readControls).
+     */
+    _controlTargets(node, p, title) {
+        const model = p.modelParam ? node.params[p.modelParam] : node.params.model;
+        const pack = this._packs && this._packs.get(model);
+        if (!pack || !Array.isArray(pack.controls)) return [];
+        const only = Array.isArray(p.only) ? new Set(p.only) : null;
+        const values = node.params[p.key] || {};
+        const out = [];
+        const add = (key, label, spec) => {
+            const from = Number.isFinite(spec.min) ? spec.min : -1, to = Number.isFinite(spec.max) ? spec.max : 1;
+            out.push({ id: `${node.id}::${p.key}::${key}`, nodeId: node.id, key: p.key, subKey: key, label: `${title} · ${label}`, from, to, step: spec.step || 0 });
+        };
+        for (const c of pack.controls) {
+            if (only && !only.has(c.key)) continue;
+            if (c.kind === 'dial') add(c.key, c.label || c.key, c);
+            else if (c.kind === 'directions') {
+                for (const it of c.items || []) {
+                    if (c.browse && values[it.key] === undefined) continue;
+                    add(it.key, `${c.label || 'Direction'}: ${it.label || it.name || it.key}`, c);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Reads the control packs of the models in `graph`, then adds their controls as targets. */
+    _readControls(graph) {
+        if (!this.callbacks.describeControls) return;
+        this._packs = this._packs || new Map();
+        const models = new Set();
+        for (const node of graph.nodes.values()) {
+            const bp = this.callbacks.blueprintOf ? this.callbacks.blueprintOf(node) : null;
+            for (const p of (bp && bp.params) || []) {
+                if (p.type !== 'controls') continue;
+                const m = p.modelParam ? node.params[p.modelParam] : node.params.model;
+                if (m && !this._packs.has(m)) models.add(m);
+            }
+        }
+        for (const m of models) {
+            this._packs.set(m, null);
+            Promise.resolve(this.callbacks.describeControls(m)).then((res) => {
+                this._packs.set(m, res && res.pack ? res.pack : null);
+                if (res && res.pack && this.graph === graph) this._fillTargets(graph);
+            }, () => {});
+        }
     }
 
     _fillTargets(graph) {
@@ -132,7 +184,7 @@ class SweepModal {
         const t = (this._targets || []).find((x) => x.id === this.targetSel.value);
         const count = parseInt(this.countSel.value, 10) || 4;
         if (!t || t.id === 'seed') return { mode: 'seeds', count };
-        return { mode: 'range', targetNodeId: t.nodeId, paramKey: t.key, from: parseFloat(this.fromIn.value), to: parseFloat(this.toIn.value), step: t.step, count };
+        return { mode: 'range', targetNodeId: t.nodeId, paramKey: t.key, subKey: t.subKey || null, label: t.label.split(' · ').pop(), from: parseFloat(this.fromIn.value), to: parseFloat(this.toIn.value), step: t.step, count };
     }
 
     async _triggerSweep() {
@@ -265,7 +317,9 @@ class SweepModal {
             }).filter(Boolean);
             if (!pts.length) return;
             const lo = Math.min(...pts.map((p) => p[1])), hi = Math.max(...pts.map((p) => p[1]));
-            const py = (v) => H - B - (hi > lo ? (v - lo) / (hi - lo) : 0.5) * (H - T - B);
+            // A measure that barely moves is drawn flat, not stretched to the chart's height.
+            const moves = hi - lo > 1e-4 * Math.max(1, Math.abs(hi), Math.abs(lo));
+            const py = (v) => H - B - (moves ? (v - lo) / (hi - lo) : 0.5) * (H - T - B);
             g.strokeStyle = SERIES[i];
             g.fillStyle = SERIES[i];
             g.lineWidth = 2;
@@ -273,7 +327,8 @@ class SweepModal {
             pts.forEach(([x, y], k) => { if (k) g.lineTo(px(x), py(y)); else g.moveTo(px(x), py(y)); });
             g.stroke();
             for (const [x, y] of pts) { g.beginPath(); g.arc(px(x), py(y), 3, 0, Math.PI * 2); g.fill(); }
-            legend.push(`<span><i style="background:${SERIES[i]}"></i>${escapeHtml(name)} <span class="muted">${fmt(lo)} – ${fmt(hi)}</span></span>`);
+            const range = moves && fmt(lo) === fmt(hi) ? `${lo.toPrecision(4)} – ${hi.toPrecision(4)}` : moves ? `${fmt(lo)} – ${fmt(hi)}` : fmt(lo);
+            legend.push(`<span><i style="background:${SERIES[i]}"></i>${escapeHtml(name)} <span class="muted">${range}</span></span>`);
         });
         this.legend.innerHTML = legend.join('');
     }
@@ -281,7 +336,7 @@ class SweepModal {
 
 function labelOf(cand) {
     if (cand.paramKey === 'seed') return `seed ${cand.value}`;
-    return `${cand.paramKey} ${fmt(Number(cand.value))}`;
+    return `${cand.valueLabel || cand.subKey || cand.paramKey} ${fmt(Number(cand.value))}`;
 }
 
 function fmt(v) {

@@ -126,6 +126,7 @@ function storeFolders(root) {
         'model.safetensors': new Uint8Array(64),
     });
     writeTiny(path.join(installDir, 'plain-model'), { 'model.safetensors': new Uint8Array(64) });
+    writeTiny(path.join(installDir, 'krea-2-loras'), { 'neondrip.safetensors': new Uint8Array(64) });
     const elsewhere = path.join(root, 'elsewhere', 'my-sana');
     writeTiny(elsewhere, {
         'model_index.json': JSON.stringify({ _class_name: 'SanaPipeline' }),
@@ -138,6 +139,8 @@ function storeFolders(root) {
     const voice = cat.find((m) => m.id === 'acme/voice');
     assert(voice && voice.modality === 'audio' && voice.family === 'tts' && voice.name === 'voice', `owner/repo install scanned: ${JSON.stringify(voice)}`);
     assert(cat.some((m) => m.id === 'plain-model'), 'a plain model folder still scans');
+    const loras = cat.find((m) => m.id === 'krea-2-loras');
+    assert(loras && loras.family === 'lora' && loras.modality !== 'image', `a folder of LoRAs is not an image model: ${JSON.stringify(loras)}`);
     assert(store.find('acme/voice') === path.join(installDir, 'acme', 'voice'), 'find owner/repo');
 
     store.link(elsewhere);

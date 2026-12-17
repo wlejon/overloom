@@ -75,6 +75,8 @@ function addInto(x, v) {
 
 /**
  * Synthesis options for `values` on `qwen` (a loaded Qwen3-TTS model).
+ * job.voice: an x-vector wired in (a voice node's output); it is the voice,
+ *   ahead of a clone clip and the map.
  * job.cloneClip: { samples, sampleRate } for the clone control, when wired.
  * @returns {object} options to merge into qwen.synthesize's opts
  */
@@ -102,7 +104,9 @@ function qwenTtsOptions(qwen, pack, values, job = {}) {
     const basis = voiceCtl ? pack.bank(voiceCtl.bank).json : null;
     const coords = Array.isArray(values.voice) ? values.voice : null;
     let designed = null;
-    if (variant === 'base' && job.cloneClip && job.cloneClip.samples && typeof qwen.embedSpeaker === 'function') {
+    if (job.voice && (variant === 'base' || variant === 'customvoice')) {
+        designed = Float32Array.from(job.voice);
+    } else if (variant === 'base' && job.cloneClip && job.cloneClip.samples && typeof qwen.embedSpeaker === 'function') {
         designed = qwen.embedSpeaker(job.cloneClip.samples, job.cloneClip.sampleRate);
     } else if (basis && (coords || variant === 'base')) {
         designed = xvectorAt(basis, coords || []);
@@ -112,12 +116,50 @@ function qwenTtsOptions(qwen, pack, values, job = {}) {
     if (variant === 'base') {
         if (designed) opts.xvector = addInto(designed, steer);
     } else if (variant === 'customvoice') {
-        if (designed && coords) opts.speakerVector = designed;
+        if (designed && (coords || job.voice)) opts.speakerVector = designed;
         if (steer) opts.voiceSteer = steer;
     }
     return opts;
 }
 
+/** The voice `values` describe without a model: the map point plus emotion and masculine/feminine. */
+function designedVoice(pack, values) {
+    values = values || {};
+    const voiceCtl = pack.control('voice');
+    if (!voiceCtl) throw new Error('This control pack has no voice map.');
+    const basis = pack.bank(voiceCtl.bank).json;
+    const coords = Array.isArray(values.voice) ? values.voice : [];
+    return addInto(xvectorAt(basis, coords), steerVector(pack, values, basis.dim));
+}
+
+/** Qwen3-TTS `modelName` on this machine, loaded once per device (ctx.weightCache). */
+function loadQwenTts(ctx, modelName) {
+    if (typeof bro === 'undefined' || !bro.tts || typeof bro.tts.loadQwen !== 'function') {
+        throw new Error('bro.tts (Qwen3-TTS) is not available on this machine');
+    }
+    const modelDir = ctx.store ? ctx.store.find(modelName) : null;
+    if (!modelDir) {
+        throw new Error(`Voice model '${modelName}' is not on this machine or any connected server. Add a GPU server that has it in Servers & Models.`);
+    }
+    const cacheKey = `qwentts:${modelDir}@${ctx.deviceIndex}`;
+    let qwen = ctx.weightCache ? ctx.weightCache.get(cacheKey) : null;
+    if (!qwen) {
+        ctx.emitProgress(0, 2, `Loading ${modelName}...`);
+        qwen = bro.tts.loadQwen(modelDir);
+        if (ctx.weightCache) {
+            ctx.weightCache.put(cacheKey, {
+                modelId: modelName,
+                deviceIndex: ctx.deviceIndex,
+                bytes: 4.2 * 1024 * 1024 * 1024,
+                value: qwen,
+                dispose: () => { try { if (typeof qwen.dispose === 'function') qwen.dispose(); } catch (_) {} },
+            });
+        }
+    }
+    return qwen;
+}
+
+const XVECTOR_SPACE = 'qwen-tts.xvector';
 const SUPPORTED = ['voice', 'emotion', 'mascFem', 'accent', 'clone'];
 
-module.exports = { qwenTtsOptions, xvectorAt, SUPPORTED };
+module.exports = { qwenTtsOptions, xvectorAt, designedVoice, loadQwenTts, XVECTOR_SPACE, SUPPORTED };

@@ -1,0 +1,178 @@
+// Overloom Blueprints — vectors: points in a model's own space, made, mixed and
+// handed to the model that understands them.
+//   audio.load_file      a sound file as audio (bro.ear.load: wav, flac, mp3, ogg, opus)
+//   vector.voice_of_clip the x-vector of the voice speaking in a clip (Qwen3-TTS Base's speaker encoder)
+//   vector.voice         a voice from the qwen-tts voice map, with emotion and masculine/feminine
+//   vector.mix           a point between two vectors
+//   vector.sum           a weighted sum: add a direction, subtract one, scale
+//
+// A vector's space says what its numbers mean (ir/types.js createVector); the
+// ops keep their inputs' space and refuse to mix two different ones.
+
+'use strict';
+
+const fs = require('fs');
+const { createMediaValue, createVector, vectorValues } = require('../../ir/types.js');
+const { openPack, installPack } = require('../packs.js');
+const { designedVoice, loadQwenTts, XVECTOR_SPACE } = require('../families/qwen_tts.js');
+
+function peaksOf(samples, bins = 128) {
+    const size = Math.max(1, Math.floor(samples.length / bins));
+    const out = new Array(bins);
+    for (let b = 0; b < bins; b++) {
+        let mx = 0;
+        for (let i = b * size, e = Math.min(samples.length, i + size); i < e; i++) mx = Math.max(mx, Math.abs(samples[i]));
+        out[b] = Number(mx.toFixed(4));
+    }
+    return out;
+}
+
+const LOAD_AUDIO_BLUEPRINT = {
+    id: 'audio.load_file',
+    version: '1.0.0',
+    title: 'Load Sound',
+    category: 'Audio & Voice',
+    kind: 'deterministic',
+    preferLocal: true,
+    modality: 'audio',
+    description: 'A WAV, FLAC, MP3, Ogg or Opus file as mono audio at its own sample rate.',
+    inputs: [],
+    outputs: [{ name: 'audio', label: 'Audio', modality: 'audio' }],
+    params: [{ key: 'path', label: 'File Path', type: 'text', default: '' }],
+    async run(ctx) {
+        const filePath = String(ctx.params.path || '').trim();
+        if (!filePath || !fs.existsSync(filePath)) throw new Error(`Sound file not found: '${filePath}'`);
+        const clip = bro.ear.load(filePath);
+        return {
+            audio: createMediaValue('audio', {
+                sampleRate: clip.sampleRate, channels: 1, samples: clip.samples, peaks: peaksOf(clip.samples),
+                script: '', model: '',
+            }, { sampleRate: clip.sampleRate, channels: 1, durationSec: clip.duration }),
+        };
+    },
+};
+
+const VOICE_OF_CLIP_BLUEPRINT = {
+    id: 'vector.voice_of_clip',
+    version: '1.0.0',
+    title: 'Voice of a Clip',
+    category: 'Vectors',
+    kind: 'model',
+    modality: 'vector',
+    modelFilter: 'audio',
+    estimatedVramBytes: 4.2 * 1024 * 1024 * 1024,
+    description: 'The voice speaking in a clip, as a Qwen3-TTS x-vector (its Base checkpoint\'s speaker encoder).',
+    inputs: [{ name: 'clip', label: 'Speech', modality: 'audio' }],
+    outputs: [{ name: 'voice', label: 'Voice', modality: 'vector', space: XVECTOR_SPACE }],
+    params: [{ key: 'model', label: 'Voice Model', type: 'model', modalityFilter: 'audio', default: '0.6B-Base',
+        hint: 'A Qwen3-TTS Base checkpoint: only it carries the speaker encoder.' }],
+    async run(ctx) {
+        const clip = ctx.inputs.clip && ctx.inputs.clip.payload;
+        if (!clip || !clip.samples) throw new Error('Connect a clip of someone speaking.');
+        const qwen = loadQwenTts(ctx, String(ctx.params.model || ''));
+        if (typeof qwen.embedSpeaker !== 'function') {
+            throw new Error(`${ctx.params.model} has no speaker encoder; pick a Qwen3-TTS Base checkpoint.`);
+        }
+        ctx.checkCancelled();
+        const x = qwen.embedSpeaker(clip.samples, clip.sampleRate || ctx.inputs.clip.sampleRate || 24000);
+        return { voice: createVector(XVECTOR_SPACE, x, { label: 'voice of a clip' }) };
+    },
+};
+
+const VOICE_BLUEPRINT = {
+    id: 'vector.voice',
+    version: '1.0.0',
+    title: 'Designed Voice',
+    category: 'Vectors',
+    kind: 'deterministic',
+    modality: 'vector',
+    description: 'A voice from the Qwen3-TTS voice map: a real speaker or a blend of them, with emotion and masculine/feminine.',
+    inputs: [],
+    outputs: [{ name: 'voice', label: 'Voice', modality: 'vector', space: XVECTOR_SPACE }],
+    params: [
+        { key: 'model', label: 'Voice Model', type: 'model', modalityFilter: 'audio', default: '0.6B-Base' },
+        { key: 'controls', label: 'Voice', type: 'controls', modelParam: 'model', only: ['voice', 'emotion', 'mascFem'], default: {} },
+    ],
+    async run(ctx) {
+        if (!ctx.store) throw new Error('Designed Voice needs the machine\'s model store.');
+        let pack = openPack(ctx.store, 'qwen-tts');
+        if (!pack) {
+            await installPack(ctx.store, 'qwen-tts');
+            pack = openPack(ctx.store, 'qwen-tts');
+        }
+        const x = designedVoice(pack, ctx.params.controls);
+        return { voice: createVector(XVECTOR_SPACE, x, { label: 'designed voice' }) };
+    },
+};
+
+function sameSpace(a, b) {
+    if (a.space && b.space && a.space !== '*' && b.space !== '*' && a.space !== b.space) {
+        throw new Error(`Cannot combine a ${a.space} vector with a ${b.space} one.`);
+    }
+    const va = vectorValues(a), vb = vectorValues(b);
+    if (va.length !== vb.length) throw new Error(`The vectors differ in size (${va.length} and ${vb.length}).`);
+    return [va, vb, a.space && a.space !== '*' ? a.space : (b.space || '*')];
+}
+
+const MIX_BLUEPRINT = {
+    id: 'vector.mix',
+    version: '1.0.0',
+    title: 'Mix',
+    category: 'Vectors',
+    kind: 'deterministic',
+    preferLocal: true,
+    modality: 'vector',
+    description: 'A point between A and B: 0 is A, 1 is B, past either end carries on the line.',
+    inputs: [
+        { name: 'a', label: 'A', modality: 'vector' },
+        { name: 'b', label: 'B', modality: 'vector' },
+    ],
+    outputs: [{ name: 'vector', label: 'Mix', modality: 'vector' }],
+    params: [{ key: 'amount', label: 'Toward B', type: 'range', min: -0.5, max: 1.5, step: 0.01, default: 0.5 }],
+    async run(ctx) {
+        const [a, b, space] = sameSpace(ctx.inputs.a, ctx.inputs.b);
+        const t = Number(ctx.params.amount ?? 0.5);
+        const out = new Float32Array(a.length);
+        for (let i = 0; i < a.length; i++) out[i] = a[i] + t * (b[i] - a[i]);
+        return { vector: createVector(space, out, { label: `mix ${t}` }) };
+    },
+};
+
+const SUM_BLUEPRINT = {
+    id: 'vector.sum',
+    version: '1.0.0',
+    title: 'Weighted Sum',
+    category: 'Vectors',
+    kind: 'deterministic',
+    preferLocal: true,
+    modality: 'vector',
+    description: 'A × its weight + B × its weight: add a direction, take one away, or scale a vector alone.',
+    inputs: [
+        { name: 'a', label: 'A', modality: 'vector' },
+        { name: 'b', label: 'B', modality: 'vector', optional: true },
+    ],
+    outputs: [{ name: 'vector', label: 'Sum', modality: 'vector' }],
+    params: [
+        { key: 'weightA', label: 'Weight of A', type: 'range', min: -2, max: 2, step: 0.01, default: 1 },
+        { key: 'weightB', label: 'Weight of B', type: 'range', min: -4, max: 4, step: 0.01, default: 1 },
+    ],
+    async run(ctx) {
+        const wa = Number(ctx.params.weightA ?? 1), wb = Number(ctx.params.weightB ?? 1);
+        if (!ctx.inputs.b) {
+            const a = vectorValues(ctx.inputs.a);
+            return { vector: createVector(ctx.inputs.a.space, a.map((v) => v * wa)) };
+        }
+        const [a, b, space] = sameSpace(ctx.inputs.a, ctx.inputs.b);
+        const out = new Float32Array(a.length);
+        for (let i = 0; i < a.length; i++) out[i] = wa * a[i] + wb * b[i];
+        return { vector: createVector(space, out) };
+    },
+};
+
+module.exports = {
+    LOAD_AUDIO_BLUEPRINT,
+    VOICE_OF_CLIP_BLUEPRINT,
+    VOICE_BLUEPRINT,
+    MIX_BLUEPRINT,
+    SUM_BLUEPRINT,
+};

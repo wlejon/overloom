@@ -30,6 +30,13 @@ const {
     AUDIO_SYNTH_BLUEPRINT,
     VISUAL_CRITIC_BLUEPRINT,
 } = require('./blueprints/synth_instruments.js');
+const {
+    LOAD_AUDIO_BLUEPRINT,
+    VOICE_OF_CLIP_BLUEPRINT,
+    VOICE_BLUEPRINT,
+    MIX_BLUEPRINT,
+    SUM_BLUEPRINT,
+} = require('./blueprints/vectors.js');
 
 class BlueprintRegistry {
     constructor() {
@@ -91,7 +98,12 @@ function createDefaultRegistry() {
        .register(PROCEDURAL_FIELD_BLUEPRINT)
        .register(SCENE3D_CAMERA_BLUEPRINT)
        .register(AUDIO_SYNTH_BLUEPRINT)
-       .register(VISUAL_CRITIC_BLUEPRINT);
+       .register(VISUAL_CRITIC_BLUEPRINT)
+       .register(LOAD_AUDIO_BLUEPRINT)
+       .register(VOICE_OF_CLIP_BLUEPRINT)
+       .register(VOICE_BLUEPRINT)
+       .register(MIX_BLUEPRINT)
+       .register(SUM_BLUEPRINT);
     return reg;
 }
 

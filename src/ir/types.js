@@ -13,6 +13,7 @@ const MODALITIES = Object.freeze({
     condition: { id: 'condition', label: 'Condition', badge: 'CND', color: '#f472b6' },
     mask:      { id: 'mask',      label: 'Mask',      badge: 'MSK', color: '#e2e8f0' },
     control:   { id: 'control',   label: 'Control',   badge: 'CTL', color: '#facc15' },
+    vector:    { id: 'vector',    label: 'Vector',    badge: 'VEC', color: '#c084fc' },
     data:      { id: 'data',      label: 'Data',      badge: 'DAT', color: '#64748b' },
 });
 
@@ -92,6 +93,29 @@ function isMediaValue(v) {
     return Boolean(v && typeof v === 'object' && v.__overloomValue === true);
 }
 
+/**
+ * A point in a model's own space: a voice's x-vector, a language row. The
+ * space names what the numbers mean ('qwen-tts.xvector'); a port that takes a
+ * vector names the space it understands. The values are a plain array, so a
+ * vector crosses to a Worker or a server as it is.
+ */
+function createVector(space, values, meta = {}) {
+    const arr = Array.from(values, Number);
+    return createMediaValue('vector', { values: arr, dim: arr.length, label: meta.label || '' },
+        Object.assign({}, meta, { space }));
+}
+
+/** A vector value's numbers as a Float32Array, checked against `space` (when given). */
+function vectorValues(v, space) {
+    if (!isMediaValue(v) || v.modality !== 'vector' || !v.payload || !Array.isArray(v.payload.values)) {
+        throw new TypeError('Expected a vector');
+    }
+    if (space && v.space && v.space !== '*' && v.space !== space) {
+        throw new TypeError(`A ${v.space} vector cannot stand for a ${space} one`);
+    }
+    return Float32Array.from(v.payload.values);
+}
+
 module.exports = {
     MODALITIES,
     MODALITY_LIST,
@@ -100,4 +124,6 @@ module.exports = {
     canConnectPorts,
     createMediaValue,
     isMediaValue,
+    createVector,
+    vectorValues,
 };

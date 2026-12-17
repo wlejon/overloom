@@ -8,13 +8,13 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { createMediaValue } = require('../../ir/types.js');
+const { createMediaValue, vectorValues } = require('../../ir/types.js');
 const { plainSplatCloud } = require('../../ir/splat_cloud.js');
 const { ensureTensorInit } = require('../../fabric/hardware.js');
 const { packIdForClass, openPack, installPack } = require('../packs.js');
 const { renderKrea2 } = require('../families/krea2.js');
 const { armQwenImage, disarmQwenImage } = require('../families/qwen_image.js');
-const { qwenTtsOptions } = require('../families/qwen_tts.js');
+const { qwenTtsOptions, loadQwenTts, XVECTOR_SPACE } = require('../families/qwen_tts.js');
 
 function makeGpuTensorFromRgba8(rgba8, width, height) {
     if (!ensureTensorInit() || !bro.tensor || !bro.tensor.available) return null;
@@ -272,6 +272,7 @@ const QWEN_TTS_BLUEPRINT = {
     inputs: [
         { name: 'script', label: 'Script Text', modality: 'text', optional: true },
         { name: 'voiceClip', label: 'Voice to Clone', modality: 'audio', optional: true },
+        { name: 'voice', label: 'Voice', modality: 'vector', space: XVECTOR_SPACE, optional: true },
     ],
     outputs: [
         { name: 'audio', label: 'Speech Audio', modality: 'audio' },
@@ -287,15 +288,7 @@ const QWEN_TTS_BLUEPRINT = {
     ],
 
     async run(ctx) {
-        if (typeof bro === 'undefined' || !bro.tts || typeof bro.tts.loadQwen !== 'function') {
-            throw new Error('bro.tts (Qwen3-TTS) is not available on this node');
-        }
-
         const modelName = String(ctx.params.model || 'qwen3-tts-1.7b-voicedesign');
-        const modelDir = ctx.store ? ctx.store.find(modelName) : null;
-        if (!modelDir) {
-            throw new Error(`Voice model '${modelName}' is not on this machine or any connected server. Add a GPU server that has it in Servers & Models.`);
-        }
 
         const scriptInput = ctx.inputs.script && ctx.inputs.script.payload
             ? (ctx.inputs.script.payload.text || String(ctx.inputs.script.payload))
@@ -305,20 +298,7 @@ const QWEN_TTS_BLUEPRINT = {
         const temperature = Number(ctx.params.temperature ?? 0.55);
         const seed = Math.floor(ctx.params.seed || 42) >>> 0;
 
-        const cacheKey = `qwentts:${modelDir}@${ctx.deviceIndex}`;
-        let qwen = ctx.weightCache ? ctx.weightCache.get(cacheKey) : null;
-        if (!qwen) {
-            ctx.emitProgress(0, 2, `Loading ${modelName}...`);
-            qwen = bro.tts.loadQwen(modelDir);
-            if (ctx.weightCache) {
-                ctx.weightCache.put(cacheKey, {
-                    modelId: modelName,
-                    deviceIndex: ctx.deviceIndex,
-                    bytes: 4.2 * 1024 * 1024 * 1024,
-                    value: qwen,
-                });
-            }
-        }
+        const qwen = loadQwenTts(ctx, modelName);
         ctx.checkCancelled();
         ctx.emitProgress(1, 2, 'Synthesizing neural speech...');
 
@@ -333,15 +313,16 @@ const QWEN_TTS_BLUEPRINT = {
         // accent and cloning (models/families/qwen_tts.js).
         const values = ctx.params.controls && typeof ctx.params.controls === 'object' ? ctx.params.controls : {};
         const clip = ctx.inputs.voiceClip && ctx.inputs.voiceClip.payload;
+        const voice = ctx.inputs.voice ? vectorValues(ctx.inputs.voice, XVECTOR_SPACE) : null;
         // A Base checkpoint has no preset voice: it always speaks with a designed one.
-        if (ctx.store && (Object.keys(values).length > 0 || clip || qwen.variant === 'base')) {
+        if (ctx.store && (Object.keys(values).length > 0 || clip || voice || qwen.variant === 'base')) {
             let pack = openPack(ctx.store, 'qwen-tts');
             if (!pack) {
                 await installPack(ctx.store, 'qwen-tts');
                 pack = openPack(ctx.store, 'qwen-tts');
             }
             const cloneClip = clip && clip.samples ? { samples: clip.samples, sampleRate: clip.sampleRate || 24000 } : null;
-            const extra = qwenTtsOptions(qwen, pack, values, { cloneClip });
+            const extra = qwenTtsOptions(qwen, pack, values, { cloneClip, voice });
             if (extra.speakerVector) delete synthOpts.speaker;
             Object.assign(synthOpts, extra);
         }

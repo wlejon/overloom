@@ -90,6 +90,12 @@ Switch to **Flow** (or **Split** for the Stage and Flow side by side) to see eve
 
 ![Stage and Flow side by side](docs/screenshots/flow.png)
 
+Some steps pass a **vector** rather than media: a point in a model's own space, such as a Qwen3-TTS voice. A vector port only accepts vectors from the same space.
+- **Voice of a Clip** turns a recording of someone speaking into that voice, using a Qwen3-TTS Base checkpoint's speaker encoder. **Load Sound** reads WAV, FLAC, MP3, Ogg or Opus.
+- **Designed Voice** picks a voice from the voice map, with emotion and masculine/feminine.
+- **Mix** finds a point between two vectors, and past either end. **Weighted Sum** adds a direction, takes one away, or scales.
+- The speech step's **Voice** input speaks with whatever voice is wired to it. For example, mixing two cloned voices halfway gives a speaker between them.
+
 ### Projects and export
 
 - **Export** (`Ctrl+E`) asks where to save: PNG with the project embedded, WAV for speech, PLY for 3D models.

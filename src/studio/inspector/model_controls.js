@@ -94,8 +94,11 @@ class ModelControlsView {
             this.body.innerHTML = `<div class="control-hint">${escapeHtml(why)}</div>`;
             return;
         }
+        // A param can ask for some of the pack only (a voice node wants the voice, not the accent).
+        const only = Array.isArray(this.pDesc.only) ? new Set(this.pDesc.only) : null;
+        const controls = only ? res.pack.controls.filter((c) => only.has(c.key)) : res.pack.controls;
         const dials = new Map();
-        for (const c of res.pack.controls) {
+        for (const c of controls) {
             if (c.kind === 'dial') {
                 const g = c.group || 'Dials';
                 if (!dials.has(g)) dials.set(g, []);
@@ -103,7 +106,7 @@ class ModelControlsView {
             }
         }
         for (const [g, list] of dials) this.body.appendChild(this._fold(g, list.map((c) => this._dial(c)), true));
-        for (const c of res.pack.controls) {
+        for (const c of controls) {
             let el = null;
             if (c.kind === 'directions') el = this._directions(c);
             else if (c.kind === 'map') el = c.derived ? this._derivedMap(c) : this._map(c);

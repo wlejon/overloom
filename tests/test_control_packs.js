@@ -1,7 +1,8 @@
 // Overloom Verification — control packs: installing one from a stand-in
 // Hugging Face Hub (with a bank borrowed from another repo), reading its banks,
 // describing it for the inspector, and what the Krea 2, Qwen-Image and
-// Qwen3-TTS runners do with a set of values, on recording stand-in models.
+// Qwen3-TTS runners do with a set of values, on recording stand-in models; and
+// the vector nodes (designed voices, mixes, sums, loading a sound file).
 // Run: bro-headless --grant declared . tests/test_control_packs.js
 
 'use strict';
@@ -17,6 +18,9 @@ const { openPack, readBcd1, describePack, installPack } = require('../src/models
 const { renderKrea2, controlBudget, spliceAdjective, SUPPORTED: KREA_SUPPORTED } = require('../src/models/families/krea2.js');
 const { armQwenImage } = require('../src/models/families/qwen_image.js');
 const { qwenTtsOptions } = require('../src/models/families/qwen_tts.js');
+const { createDefaultRegistry } = require('../src/models/registry.js');
+const { createVector, canConnectPorts } = require('../src/ir/types.js');
+const { encodeWav16 } = require('../src/ir/adapters/wav_export.js');
 
 function eq(a, b, what) {
     const sa = JSON.stringify(a);
@@ -323,7 +327,43 @@ function ttsRunner(store) {
     const cloned = qwenTtsOptions({ variant: 'base', embedSpeaker: () => Float32Array.from([9, 9, 9]) }, pack,
         { 'emotion:HAP': 1 }, { cloneClip: { samples: new Float32Array(4), sampleRate: 24000 } });
     eq(Array.from(cloned.xvector), [9, 9, 10], 'a cloned voice carries the emotion too');
+    const wired = qwenTtsOptions({ variant: 'base', embedSpeaker: () => Float32Array.from([9, 9, 9]) }, pack, { voice: [1, 0] },
+        { voice: Float32Array.from([4, 4, 4]), cloneClip: { samples: new Float32Array(4), sampleRate: 24000 } });
+    eq(Array.from(wired.xvector), [4, 4, 4], 'a wired voice is the voice, ahead of a clip and the map');
+    eq(Array.from(qwenTtsOptions(cv, pack, {}, { voice: [5, 5, 5] }).speakerVector), [5, 5, 5], 'CustomVoice speaks a wired voice');
     console.log('[ok] qwen-tts runner');
+}
+
+// The vector nodes: a designed voice, mixes and sums, a sound file loaded, and
+// what refuses to combine.
+async function vectorNodes(store, root) {
+    const reg = createDefaultRegistry();
+    const run = (id, params, inputs = {}) => reg.get(id).run({
+        params, inputs, store, deviceIndex: 0, emitProgress: () => {}, emitPreview: () => {}, checkCancelled: () => {},
+    });
+    const voice = (await run('vector.voice', { model: 'tts-base', controls: { voice: [1, 0.5], 'emotion:HAP': 2 } })).voice;
+    eq([voice.modality, voice.space, voice.payload.values], ['vector', 'qwen-tts.xvector', [3, 6, 3]], 'a designed voice as a vector');
+    const mean = (await run('vector.voice', { model: 'tts-base', controls: {} })).voice;
+    const mix = (await run('vector.mix', { amount: 0.25 }, { a: mean, b: voice })).vector;
+    eq([mix.space, mix.payload.values], ['qwen-tts.xvector', [1.5, 2.25, 1.5]], 'a quarter of the way from the mean voice');
+    const away = (await run('vector.sum', { weightA: 1, weightB: -1 }, { a: voice, b: mean })).vector;
+    eq(away.payload.values, [2, 5, 2], 'a voice less the mean: its direction');
+    eq((await run('vector.sum', { weightA: 2 }, { a: mean })).vector.payload.values, [2, 2, 2], 'a vector scaled alone');
+    const other = createVector('qwen-tts.language', [1, 2, 3]);
+    let refused = '';
+    try { await run('vector.mix', { amount: 0.5 }, { a: mean, b: other }); } catch (e) { refused = e.message; }
+    assert(/qwen-tts.xvector.*qwen-tts.language/.test(refused), `vectors of two spaces do not mix: ${refused}`);
+    const tts = reg.get('audio.qwen_tts').inputs.find((p) => p.name === 'voice');
+    assert(canConnectPorts(reg.get('vector.mix').outputs[0], tts).ok, 'a mix wires into the speech step\'s voice');
+    assert(!canConnectPorts({ modality: 'vector', space: 'qwen-tts.language' }, tts).ok, 'a language row does not');
+
+    const wav = path.join(root, 'tone.wav');
+    const tone = new Float32Array(1600).map((_, i) => 0.5 * Math.sin(i / 5));
+    fs.writeFileSync(wav, encodeWav16(tone, 16000, 1));
+    const sound = (await run('audio.load_file', { path: wav })).audio;
+    eq([sound.payload.sampleRate, sound.payload.samples.length, sound.durationSec], [16000, 1600, 0.1], 'a sound file loads at its own rate');
+    assert(Math.abs(sound.payload.samples[40] - tone[40]) < 1 / 16384, 'its samples, to 16-bit precision');
+    console.log('[ok] vector nodes');
 }
 
 async function main() {
@@ -336,6 +376,7 @@ async function main() {
         kreaRunner(store);
         qwenImageRunner();
         ttsRunner(store);
+        await vectorNodes(store, root);
     } finally {
         try { fs.rmSync(root, { recursive: true, force: true }); } catch (_) {}
     }

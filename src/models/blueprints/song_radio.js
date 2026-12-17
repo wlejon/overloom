@@ -9,7 +9,18 @@
 'use strict';
 
 const { VOCALISE_STYLES, songSheet } = require('./vocalise.js');
-const { KNOBS, loadYue } = require('./live_music.js');
+const { KNOBS, loadYue, TAGS_SPACE, tagEmbedsOf } = require('./live_music.js');
+
+// Wired tags (a pad's or map's blend) as the station in place of the style text:
+// the embeds, a label for the songs' tags, and a signature that spots a new blend.
+function tagsOf(inputs) {
+    const v = inputs && inputs.tags;
+    const e = v ? tagEmbedsOf(v) : null;
+    if (!e) return null;
+    let sig = 0;
+    for (let i = 0; i < e.length; i += 97) sig = (sig * 31 + Math.round(e[i] * 1e5)) | 0;
+    return { embeds: e, label: String(v.payload.label || 'tags'), sig };
+}
 
 const STYLE_DEFAULT = 'lo-fi hip hop, mellow electric piano, soft drums, warm tape saturation';
 const RATE = 48000;
@@ -66,7 +77,10 @@ const YUE2_SONGS_BLUEPRINT = {
     modelFilter: 'music',
     estimatedVramBytes: 9 * 1024 * 1024 * 1024,
     description: 'Whole songs one after another in a station\'s style: skip, or ask for more like the one playing.',
-    inputs: [{ name: 'style', label: 'Style', modality: 'text', optional: true }],
+    inputs: [
+        { name: 'style', label: 'Style', modality: 'text', optional: true },
+        { name: 'tags', label: 'Tags', modality: 'vector', space: TAGS_SPACE, optional: true },
+    ],
     outputs: [{ name: 'music', label: 'Music', modality: 'audio', stream: true }],
     streams: [{ port: 'music', kind: 'audio', sampleRate: RATE, channels: 2 }],
     params: [
@@ -109,12 +123,16 @@ const YUE2_SONGS_BLUEPRINT = {
         // A song as the station stands now: its style, its sheet, its seed.
         const songNow = (seedOf) => {
             const style = styleOf(params, inputs);
-            const sheet = songSheet(String(params.voice || 'none'), style, seedOf, String(params.lyrics || ''));
+            const tags = tagsOf(inputs);
+            const sheet = songSheet(String(params.voice || 'none'), tags ? tags.label : style, seedOf, String(params.lyrics || ''));
             voiceName = sheet.name;
             count += 1;
-            const first = style.split(',')[0].trim();
+            // A blend's label reads "jazz trio 62% · ambient 38%": its lead style names the song.
+            const first = (tags ? tags.label.split(' · ')[0] : style).split(',')[0].trim();
             const tag = `${first.length > 28 ? `${first.slice(0, 27)}…` : first}${sheet.name ? ` · ${sheet.name}` : ''} #${count}`;
-            return { style, lyrics: sheet.sheet, cot: 'full', seed: seedOf, tag };
+            const song = { style, lyrics: sheet.sheet, cot: 'full', seed: seedOf, tag };
+            if (tags) song.tagEmbeds = tags.embeds;
+            return song;
         };
         let st = null;
         const enqueue = (song, next) => {
@@ -164,7 +182,10 @@ const YUE2_SONGS_BLUEPRINT = {
         pushState(true);
 
         let knobs = knobsOf(params);
-        const stationOf = (p, i) => `${styleOf(p, i)}\n${p.voice || 'none'}\n${p.lyrics || ''}`;
+        const stationOf = (p, i) => {
+            const t = tagsOf(i);
+            return `${t ? `tags:${t.sig}` : styleOf(p, i)}\n${p.voice || 'none'}\n${p.lyrics || ''}`;
+        };
         let station = stationOf(params, inputs);
 
         return {

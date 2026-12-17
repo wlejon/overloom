@@ -1,0 +1,22 @@
+{
+  "nodes": [
+    { "id": 1, "type": "UNETLoader", "pos": [0, 0], "inputs": [], "outputs": [{ "name": "MODEL", "links": [1, 2] }], "widgets_values": ["flux1-schnell.safetensors", "default"] },
+    { "id": 2, "type": "DualCLIPLoader", "pos": [0, 200], "inputs": [], "outputs": [{ "name": "CLIP", "links": [3] }], "widgets_values": ["t5xxl_fp8_e4m3fn.safetensors", "clip_l.safetensors", "flux"] },
+    { "id": 3, "type": "VAELoader", "pos": [0, 400], "inputs": [], "outputs": [{ "name": "VAE", "links": [4] }], "widgets_values": ["ae.safetensors"] },
+    { "id": 4, "type": "CLIPTextEncode", "pos": [300, 200], "inputs": [{ "name": "clip", "link": 3 }], "outputs": [{ "name": "CONDITIONING", "links": [5] }], "widgets_values": ["a fox reading a newspaper in a cafe, film photo"] },
+    { "id": 5, "type": "FluxGuidance", "pos": [550, 200], "inputs": [{ "name": "conditioning", "link": 5 }], "outputs": [{ "name": "CONDITIONING", "links": [6] }], "widgets_values": [3.5] },
+    { "id": 6, "type": "BasicGuider", "pos": [800, 100], "inputs": [{ "name": "model", "link": 1 }, { "name": "conditioning", "link": 6 }], "outputs": [{ "name": "GUIDER", "links": [7] }], "widgets_values": [] },
+    { "id": 7, "type": "RandomNoise", "pos": [800, 0], "inputs": [], "outputs": [{ "name": "NOISE", "links": [8] }], "widgets_values": [12345, "fixed"] },
+    { "id": 8, "type": "KSamplerSelect", "pos": [800, 250], "inputs": [], "outputs": [{ "name": "SAMPLER", "links": [9] }], "widgets_values": ["euler"] },
+    { "id": 9, "type": "BasicScheduler", "pos": [800, 350], "inputs": [{ "name": "model", "link": 2 }], "outputs": [{ "name": "SIGMAS", "links": [10] }], "widgets_values": ["simple", 4, 1] },
+    { "id": 10, "type": "EmptySD3LatentImage", "pos": [800, 500], "inputs": [], "outputs": [{ "name": "LATENT", "links": [11] }], "widgets_values": [1024, 768, 1] },
+    { "id": 11, "type": "SamplerCustomAdvanced", "pos": [1100, 200], "inputs": [{ "name": "noise", "link": 8 }, { "name": "guider", "link": 7 }, { "name": "sampler", "link": 9 }, { "name": "sigmas", "link": 10 }, { "name": "latent_image", "link": 11 }], "outputs": [{ "name": "output", "links": [12] }, { "name": "denoised_output", "links": [] }], "widgets_values": [] },
+    { "id": 12, "type": "VAEDecode", "pos": [1400, 200], "inputs": [{ "name": "samples", "link": 12 }, { "name": "vae", "link": 4 }], "outputs": [{ "name": "IMAGE", "links": [13] }], "widgets_values": [] },
+    { "id": 13, "type": "SaveImage", "pos": [1600, 200], "inputs": [{ "name": "images", "link": 13 }], "outputs": [], "widgets_values": ["flux"] }
+  ],
+  "links": [
+    [1, 1, 0, 6, 0, "MODEL"], [2, 1, 0, 9, 0, "MODEL"], [3, 2, 0, 4, 0, "CLIP"], [4, 3, 0, 12, 1, "VAE"],
+    [5, 4, 0, 5, 0, "CONDITIONING"], [6, 5, 0, 6, 1, "CONDITIONING"], [7, 6, 0, 11, 1, "GUIDER"], [8, 7, 0, 11, 0, "NOISE"],
+    [9, 8, 0, 11, 2, "SAMPLER"], [10, 9, 0, 11, 3, "SIGMAS"], [11, 10, 0, 11, 4, "LATENT"], [12, 11, 0, 12, 0, "LATENT"], [13, 12, 0, 13, 0, "IMAGE"]
+  ]
+}

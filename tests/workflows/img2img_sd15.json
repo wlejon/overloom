@@ -1,0 +1,10 @@
+{
+  "1": { "class_type": "CheckpointLoaderSimple", "inputs": { "ckpt_name": "dreamshaper_8.safetensors" } },
+  "2": { "class_type": "LoadImage", "inputs": { "image": "start.png", "upload": "image" } },
+  "3": { "class_type": "VAEEncode", "inputs": { "pixels": ["2", 0], "vae": ["1", 2] } },
+  "4": { "class_type": "CLIPTextEncode", "inputs": { "text": "a watercolour painting of the same scene, soft washes", "clip": ["1", 1] } },
+  "5": { "class_type": "CLIPTextEncode", "inputs": { "text": "photo, blurry", "clip": ["1", 1] } },
+  "6": { "class_type": "KSampler", "inputs": { "seed": 7, "steps": 25, "cfg": 7, "sampler_name": "dpmpp_2m", "scheduler": "karras", "denoise": 0.6, "model": ["1", 0], "positive": ["4", 0], "negative": ["5", 0], "latent_image": ["3", 0] } },
+  "7": { "class_type": "VAEDecode", "inputs": { "samples": ["6", 0], "vae": ["1", 2] } },
+  "8": { "class_type": "SaveImage", "inputs": { "filename_prefix": "img2img", "images": ["7", 0] } }
+}

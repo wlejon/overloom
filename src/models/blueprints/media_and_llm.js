@@ -8,6 +8,7 @@ const { createMediaValue } = require('../../ir/types.js');
 const { ensureTensorInit } = require('../../fabric/hardware.js');
 const { readPngProvenance } = require('../../ir/adapters/png_provenance.js');
 const { inspectLoraPairs } = require('../core/lora.js');
+const { weightsFile } = require('./image_generate.js');
 
 function makeGpuTensorFromRgba8(rgba8, width, height) {
     if (!ensureTensorInit() || !bro.tensor || !bro.tensor.available) return null;
@@ -156,11 +157,12 @@ const LORA_STACK_BLUEPRINT = {
         const strength = Number(ctx.params.strength ?? 0.8);
         let pairCount = 0;
         if (rawPath) {
-            const resolved = ctx.store ? (ctx.store.find(rawPath) || rawPath) : rawPath;
-            if (fs.existsSync(resolved)) {
-                pairCount = inspectLoraPairs(resolved).length;
-                prev.push({ path: resolved, strength, pairCount });
-            }
+            // A model id or a folder holds the file; a path is the file.
+            const found = ctx.store ? (ctx.store.find(rawPath) || rawPath) : rawPath;
+            if (!fs.existsSync(found)) throw new Error(`The LoRA '${rawPath}' is not on this machine.`);
+            const resolved = weightsFile(found);
+            pairCount = inspectLoraPairs(resolved).length;
+            prev.push({ path: resolved, strength, pairCount });
         }
         return {
             lora: createMediaValue('control', { adapters: prev, count: prev.length, pairCount }),

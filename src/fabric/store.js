@@ -432,6 +432,7 @@ function inferFamily(id, files) {
     const s = (id + ' ' + files.map((f) => f.rel).join(' ')).toLowerCase();
     // A folder of LoRAs (no model_index.json or config.json of its own) adapts a model; it is not one.
     if (/lora/.test(String(id).toLowerCase()) && !files.some((f) => /(^|[\\/])(model_index|config)\.json$/i.test(f.rel))) return 'lora';
+    if (/controlnet/.test(String(id).toLowerCase())) return 'controlnet';
     if (s.includes('qwen-image')) return 'qwen-image';
     if (s.includes('triposplat')) return 'triposplat';
     if (s.includes('qwen3-tts')) return 'tts';
@@ -444,16 +445,20 @@ function inferFamily(id, files) {
     if (s.includes('pixart')) return 'pixart';
     if (s.includes('t5-xxl') || s.includes('umt5') || s.includes('clip')) return 'encoder';
     if (s.includes('qwen') || s.includes('llama') || s.includes('gemma') || s.includes('mistral')) return 'llm';
-    if (s.includes('lcm') || s.includes('sd15') || s.includes('unet')) return 'sd15-legacy';
+    // A diffusers SD 1.5 folder runs in the Image Generator; a bare one only in the JS LCM step.
+    if (s.includes('lcm') || s.includes('sd15') || s.includes('unet')) {
+        return files.some((f) => /(^|[\\/])model_index\.json$/i.test(f.rel)) ? 'sd15' : 'sd15-legacy';
+    }
     return 'generic';
 }
 
 function inferModality(family) {
-    if (family === 'qwen-image' || family === 'sana' || family === 'flux' || family === 'krea2' || family === 'pixart' || family === 'sd15-legacy') return 'image';
+    if (family === 'qwen-image' || family === 'sana' || family === 'flux' || family === 'krea2' || family === 'pixart' || family === 'sd15' || family === 'sd15-legacy') return 'image';
     if (family === 'video-dit') return 'clip';
     if (family === 'tts') return 'audio';
     if (family === 'triposplat') return 'scene3d';
     if (family === 'llm') return 'text';
+    if (family === 'controlnet' || family === 'lora') return 'control';
     return 'data';
 }
 

@@ -104,6 +104,14 @@ Switch to **Flow** (or **Split** for the Stage and Flow side by side) to see eve
 
 ![Stage and Flow side by side](docs/screenshots/flow.png)
 
+**Pictures** are made by the **Image Generator** with any image model here (SD 1.5, FLUX.1, Sana, PixArt-Sigma, Krea 2, Qwen-Image 2.1). Besides words, it takes:
+- a **Start / Edit Image**: SD 1.5 and FLUX start from it, as far from it as **Change** says; Qwen-Image edits it;
+- a **Repaint Mask**: SD 1.5 repaints the white and keeps the rest;
+- **LoRAs**: a chain of **LoRA Adapter** steps (SD 1.5 and Krea 2);
+- a **ControlNet Guide**: a picture the chosen ControlNet holds the result to, with a strength and how much of the run it lasts (SD 1.5).
+
+A model that can't take something says so rather than ignoring it. **Edges** turns a picture into white edges on black, a guide for an edge ControlNet. **Resize** scales by a factor or to a size. **Mask from Picture** makes a mask from a picture's alpha, brightness or one colour.
+
 Some steps pass a **vector** rather than media: a point in a model's own space, such as a Qwen3-TTS voice. A vector port only accepts vectors from the same space.
 - **Voice of a Clip** turns a recording of someone speaking into that voice, using a Qwen3-TTS Base checkpoint's speaker encoder. **Load Sound** reads WAV, FLAC, MP3, Ogg or Opus.
 - **Designed Voice** picks a voice from the voice map, with emotion and masculine/feminine.
@@ -154,6 +162,7 @@ A setting named like an input is that input's value while nothing is wired there
 
 - **Export** (`Ctrl+E`) asks where to save: PNG with the project embedded, WAV for speech, PLY for 3D models.
 - **Save** (`Ctrl+S`) writes an `.overloom.json` project. Drop a project or an exported PNG onto the window to reopen it; drop a plain photo to edit it.
+- **ComfyUI workflows**: drop one (either the saved workflow or its API form) onto the window, or use **Import a ComfyUI workflow…** in the command palette. It becomes a flow of Overloom's own steps doing the same work, with the models on the connected machines. Each sampling pass becomes an **Image Generator** with its words, size, steps, guidance and seed, wired with its LoRAs, its ControlNet guide (after **Edges** for a canny one), and its starting picture and mask. A second pass on an upscaled first (hires fix), or a refiner finishing a base's last steps, starts from the first's picture at the matching strength, after **Resize**. Pictures are looked for beside the workflow file. Some things are translated to fit, and a notice says which: a model family that isn't here is replaced by one that is (SD 1.5 for SDXL), an upscaling model becomes a smooth resize, and the sampler becomes the model's own schedule. Results are close to the original, not the same. Video workflows don't import yet.
 - Overloom finds models in `OVERLOOM_MODELS_DIR`, `bro`'s model directories and its own `models` folder, as model folders, `<owner>/<name>` folders, or lone `.gguf`/`.safetensors` files.
 
 ## Shortcuts

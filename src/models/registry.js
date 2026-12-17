@@ -5,11 +5,9 @@
 'use strict';
 
 const { FlowGraph } = require('../ir/graph.js');
-const {
-    MODERN_IMAGE_BLUEPRINT,
-    QWEN_TTS_BLUEPRINT,
-    TRIPOSPLAT_BLUEPRINT,
-} = require('./blueprints/modern_models.js');
+const { QWEN_TTS_BLUEPRINT, TRIPOSPLAT_BLUEPRINT } = require('./blueprints/modern_models.js');
+const { IMAGE_GENERATE_BLUEPRINT } = require('./blueprints/image_generate.js');
+const { EDGES_BLUEPRINT, RESIZE_BLUEPRINT, MASK_FROM_PICTURE_BLUEPRINT } = require('./blueprints/image_ops.js');
 const { SD15_LCM_BLUEPRINT } = require('./blueprints/sd15_lcm.js');
 const { DIT_PIXART_BLUEPRINT } = require('./blueprints/dit_pixart.js');
 const {
@@ -106,7 +104,7 @@ class BlueprintRegistry {
 
 function createDefaultRegistry() {
     const reg = new BlueprintRegistry();
-    reg.register(MODERN_IMAGE_BLUEPRINT)
+    reg.register(IMAGE_GENERATE_BLUEPRINT)
        .register(QWEN_TTS_BLUEPRINT)
        .register(TRIPOSPLAT_BLUEPRINT)
        .register(LLM_DIRECTOR_BLUEPRINT)
@@ -163,7 +161,10 @@ function createDefaultRegistry() {
        .register(VIDEO_FILE_BLUEPRINT)
        .register(TIMELINE_BLUEPRINT)
        .register(PLAY_TIMELINE_BLUEPRINT)
-       .register(RENDER_VIDEO_BLUEPRINT);
+       .register(RENDER_VIDEO_BLUEPRINT)
+       .register(EDGES_BLUEPRINT)
+       .register(RESIZE_BLUEPRINT)
+       .register(MASK_FROM_PICTURE_BLUEPRINT);
     return reg;
 }
 

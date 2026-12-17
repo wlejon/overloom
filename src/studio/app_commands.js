@@ -4,8 +4,10 @@
 
 'use strict';
 
+const fs = require('fs');
 const path = require('path');
 const { FlowGraph } = require('../ir/graph.js');
+const { importWorkflow, isWorkflow } = require('../ir/adapters/workflow_import.js');
 const { saveProjectFile, loadProjectFile, listSavedProjects } = require('../ir/project_io.js');
 const { readPngProvenance } = require('../ir/adapters/png_provenance.js');
 const { modKey } = require('./ui_util.js');
@@ -241,6 +243,42 @@ const commands = {
         this.toast(`Opened ${sourceName}`, { kind: 'ok' });
     },
 
+    /**
+     * A ComfyUI workflow (either of its file forms) made into a flow of our own steps
+     * (ir/adapters/workflow_import.js), with the models on the connected machines. Its
+     * pictures are looked for beside the file. Returns the import's report.
+     */
+    importWorkflowFile(json, name, imageDir = '') {
+        const models = [];
+        for (const n of this.hub.router.listNodes()) {
+            for (const m of (this.hub.catalogs.get(n.id) || [])) if (m && m.installed) models.push({ id: m.id, family: m.family });
+        }
+        const r = importWorkflow(json, { models, imageDir, name: name.replace(/\.json$/i, '') });
+        this._loadGraphIntoSession(r.graph, name);
+        this.lastImport = r;
+        const gaps = r.unsupported.length ? ` Not here yet: ${r.unsupported.join(', ')}.` : '';
+        // What was changed to fit (a model standing in, a plain resize for an upscaler), said once.
+        const changed = r.notes.filter((n) => !/sampling →|nothing here does this/.test(n));
+        const said = changed.slice(0, 2).join(' ') + (changed.length > 2 ? ` (+${changed.length - 2} more)` : '');
+        this.toast(`Imported ${name} as ${r.counts.steps} steps.${gaps}${said ? ` ${said}` : ''}`,
+            { kind: r.unsupported.length ? 'bad' : 'ok', ms: 9000 });
+        return r;
+    },
+
+    /** Ask for a workflow file and import it. */
+    importWorkflowDialog() {
+        if (typeof showOpenFileDialog !== 'function') return null;
+        const files = showOpenFileDialog('Workflows|json');
+        const file = Array.isArray(files) ? files[0] : files;
+        if (!file) return null;
+        try {
+            return this.importWorkflowFile(JSON.parse(fs.readFileSync(file, 'utf8')), path.basename(file), path.dirname(file));
+        } catch (err) {
+            this.toast(`Could not import it: ${err.message}`, { kind: 'bad' });
+            return null;
+        }
+    },
+
     openProject(filePath) {
         try {
             const loaded = loadProjectFile(filePath);
@@ -262,6 +300,7 @@ const commands = {
             try {
                 if (lower.endsWith('.json')) {
                     const parsed = JSON.parse(await file.text());
+                    if (isWorkflow(parsed)) { this.importWorkflowFile(parsed, file.name, file.path ? path.dirname(file.path) : ''); return; }
                     this._loadGraphIntoSession(FlowGraph.fromJSON(parsed.graph || parsed), file.name);
                     return;
                 }
@@ -354,6 +393,7 @@ const commands = {
             { group: 'File', title: 'Export', shortcut: mk('E'), run: () => this.exportCurrent() },
             { group: 'File', title: 'Save project', shortcut: mk('S'), run: () => this.saveProject() },
             { group: 'File', title: 'Save project as…', shortcut: `Shift+${mk('S')}`, run: () => this.saveProjectAs() },
+            { group: 'File', title: 'Import a ComfyUI workflow…', run: () => this.importWorkflowDialog() },
             { group: 'Edit', title: 'Undo', shortcut: mk('Z'), run: () => this.undo() },
             { group: 'Edit', title: 'Redo', shortcut: mk('Y'), run: () => this.redo() },
             { group: 'Workspace', title: 'Switch workspace…', shortcut: 'W', run: () => this.openLauncher() },

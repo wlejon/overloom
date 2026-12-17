@@ -144,6 +144,30 @@ function streamPlayerChecks() {
     assert(p.recent(1) === null, 'reset forgets it');
 }
 
+// Song Radio's sheets (models/blueprints/vocalise.js songSheet) and its step's shape.
+function songChecks() {
+    const { songSheet, vocaliseSheet } = require('../src/models/blueprints/vocalise.js');
+    const { YUE2_SONGS_BLUEPRINT } = require('../src/models/blueprints/song_radio.js');
+    const inst = songSheet('none', 'lo-fi hip hop', 7);
+    assert(inst.name === '' && /\[Instrumental\]/.test(inst.sheet) && !/\[Chorus\]/.test(inst.sheet), 'no voice: an instrumental shape');
+    const hum = songSheet('humming', 'lo-fi hip hop', 7);
+    assert(hum.name === 'humming' && /\[Chorus\]\n\S/.test(hum.sheet) && /\[Verse\]\n\S/.test(hum.sheet), 'humming: sung chorus and verses');
+    assert(songSheet('humming', 'lo-fi hip hop', 7).sheet === hum.sheet, 'a seed makes the same sheet');
+    assert(songSheet('humming', 'lo-fi hip hop', 8).sheet !== hum.sheet, 'the next seed another');
+    const hyb = songSheet('hybrid', 'synthwave', 3);
+    assert(/\[Chorus\]\n\S/.test(hyb.sheet) && !/\[Verse\]/.test(hyb.sheet), 'hybrid: a sung chorus, instrumental verses');
+    assert(songSheet('auto', 'orchestral, epic', 1).name === 'choir', 'auto picks a palette from the style');
+    const own = songSheet('humming', 'folk', 1, '[verse]\nmy own words');
+    assert(own.name === 'lyrics' && own.sheet === '[verse]\nmy own words\n', 'words of your own take the voice\'s place');
+    assert(vocaliseSheet('none', 'x', 1) === null, 'the endless sheet stays null for none');
+    assert(YUE2_SONGS_BLUEPRINT.kind === 'session' && YUE2_SONGS_BLUEPRINT.inputs.some((p) => p.name === 'tags' && p.space === 'yue2.tags'), 'song radio is live and takes tags');
+    const g = createStarterFlow('song-radio', 'YuE2-3B');
+    assert(g.nodes.get('songs_1').blueprint === 'music.yue2_songs' && g.stage.primaryNodeId === 'songs_1', 'song-radio template');
+    // A song's tag names its style before "#n", as a pad's blend names it before its percentage.
+    const askedOf = require('../src/models/sounds_like.js').askedStyleOf;
+    assert(askedOf('jazz trio #3') === 'jazz trio' && askedOf('jazz trio 62% · ambient 38%') === 'jazz trio' && askedOf('lo-fi hip hop · humming #2') === 'lo-fi hip hop', 'asked style of a tag');
+}
+
 // A pad's journey on a fake clock: even resampling, the puck moved at most every 4 s, the end reached.
 function journeyChecks() {
     const { resamplePath, isJourneyStroke, pointAt, JourneyRunner } = require('../src/studio/live/journey.js');
@@ -179,6 +203,8 @@ async function main() {
     await sessionChecks();
     streamPlayerChecks();
     journeyChecks();
+    songChecks();
+    console.log('[ok] song radio: sheets per voice and seed, words of your own, its step and template');
     console.log('[ok] journeys: a drawn path, travelled over its minutes, the puck moved every 4 s');
     console.log('[ok] stream player: ring feed, playhead, the last seconds heard (also after stop)');
     console.log('[ok] live sessions: executor skips them, latest-value updates, playhead, actions, stream wire, stop');

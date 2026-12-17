@@ -76,4 +76,12 @@ function soundsLikeLine(s) {
     return `like ${s.top[0].name}`;
 }
 
-module.exports = { soundsLike, soundsLikeLine };
+/**
+ * The style a live tag was made under: before a voice ("lo-fi hip hop · humming"),
+ * a pad blend's share ("jazz trio 62% · ambient 38%") or a song's number ("jazz trio #3").
+ */
+function askedStyleOf(tag) {
+    return String(tag || '').split(' · ')[0].replace(/\s*(\d+%|#\d+)$/, '').trim();
+}
+
+module.exports = { soundsLike, soundsLikeLine, askedStyleOf };

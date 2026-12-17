@@ -6,6 +6,7 @@
 
 const { buildControl } = require('./inspector/controls.js');
 const { JourneyRunner } = require('./live/journey.js');
+const { askedStyleOf } = require('../models/sounds_like.js');
 
 const live = {
     /** Start or stop this workspace's live step (on: true / false, or toggle). */
@@ -57,8 +58,7 @@ const live = {
         const from = Math.max(0, Math.floor((a.samples.length - win) / 2));
         const mono = new Float32Array(win);
         for (let i = 0; i < win; i++) mono[i] = a.right ? 0.5 * (a.samples[from + i] + a.right[from + i]) : a.samples[from + i];
-        // A pad's blend reads "jazz trio 62%", a song "jazz trio #3": the style is before those.
-        asked = String(asked || '').replace(/\s*(\d+%|#\d+)$/, '');
+        asked = askedStyleOf(asked);
         this.hub.local.call('soundsLike', { samples: mono, sampleRate: a.sampleRate, asked }).then((s) => {
             if (!s || !this.graph.takes.includes(take)) return;
             take.metrics.soundsLike = s;

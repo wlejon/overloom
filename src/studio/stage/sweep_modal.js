@@ -86,8 +86,24 @@ class SweepModal {
     close() { this.player.stop(); this.root.classList.remove('open'); }
     setStatus(msg) { this.statusEl.textContent = msg; }
 
-    /** The settings a sweep can vary: the seed, then every number of every step. */
+    /**
+     * The settings a sweep can vary: the seed, the workspace's own controls under
+     * the names the inspector gives them, then every number of every step.
+     */
     targets(graph) {
+        const all = this._stepTargets(graph);
+        const promoted = new Map();
+        for (const p of graph.promoted || []) promoted.set(`${p.nodeId}::${p.key}`, p.label);
+        const own = [];
+        const rest = [];
+        for (const t of all) {
+            if (t.id !== 'seed' && promoted.has(t.id) && promoted.get(t.id)) own.push(Object.assign({}, t, { label: promoted.get(t.id), own: true }));
+            else rest.push(t);
+        }
+        return [rest[0], ...own, ...rest.slice(1)];
+    }
+
+    _stepTargets(graph) {
         const out = [{ id: 'seed', label: 'the seed' }];
         for (const node of graph.nodes.values()) {
             const bp = this.callbacks.blueprintOf ? this.callbacks.blueprintOf(node) : null;
@@ -161,6 +177,11 @@ class SweepModal {
         this._targets = this.targets(graph);
         this.targetSel.innerHTML = this._targets.map((t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.label)}</option>`).join('');
         if (this._targets.some((t) => t.id === prev)) this.targetSel.value = prev;
+        else {
+            // A workspace with a control of its own to vary opens on it (Voice Blend's A <-> B).
+            const own = this._targets.find((t) => t.own);
+            if (own) this.targetSel.value = own.id;
+        }
         this._targetChanged();
     }
 
@@ -262,7 +283,7 @@ class SweepModal {
                 </div>
                 ${ms ? `<div class="sweep-measures">${ms}</div>` : ''}
                 <div class="critic-row">
-                    <span>${(cand.elapsedMs / 1000).toFixed(1)} s</span>
+                    <span class="muted">made in ${(cand.elapsedMs / 1000).toFixed(1)} s</span>
                     <button class="btn btn-sm btn-primary" data-promote>Use this one</button>
                 </div>
             `;

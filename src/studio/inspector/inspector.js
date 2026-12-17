@@ -29,6 +29,7 @@ class Inspector {
         return {
             edit: (node, key, value, opts) => this.app.editParam(node, key, value, opts),
             installedModels: (mod) => this.app.collectInstalledModels(mod),
+            addModel: (opts) => this.app.openAddModel(opts),
         };
     }
 

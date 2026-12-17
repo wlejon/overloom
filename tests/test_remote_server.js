@@ -1,5 +1,5 @@
-// Overloom Verification — Remote Compute Server (bro-server protocol), Auth, Auto-Provisioning,
-// Private Asset Push, and Hybrid Local+Remote Flow Execution.
+// Overloom Verification — Remote Compute Server (bro-server protocol), Auth, adding a
+// Hugging Face model on the server, Private Asset Push, and Hybrid Local+Remote Flow Execution.
 // Run: bro-headless --grant declared . tests/test_remote_server.js
 
 'use strict';
@@ -19,9 +19,18 @@ async function main() {
     for (let i = 0; i < mockPayload.length; i++) mockPayload[i] = (i * 37 + 13) & 0xff;
     const expectedSha = await sha256Hex(mockPayload);
 
-    // 1. Local HTTP model mirror to test remote auto-provisioning + SHA-256 verification
+    // 1. A stand-in Hugging Face Hub with one repo, for adding a model on the server.
     const httpServer = http.createServer((req, res) => {
-        if (req.url === '/weights/mock.safetensors') {
+        if (req.url.split('?')[0] === '/api/models/acme/mock/tree/main') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify([
+                { type: 'file', path: 'config.json', size: 2 },
+                { type: 'file', path: 'model.safetensors', size: 134, lfs: { oid: expectedSha, size: mockPayload.byteLength } },
+            ]));
+        } else if (req.url === '/acme/mock/resolve/main/config.json') {
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': '2' });
+            res.end('{}');
+        } else if (req.url === '/acme/mock/resolve/main/model.safetensors') {
             res.writeHead(200, {
                 'Content-Type': 'application/octet-stream',
                 'Content-Length': String(mockPayload.byteLength),
@@ -42,6 +51,7 @@ async function main() {
         token: 'overloom-secret-token',
         label: 'Test Remote GPU',
         installDir: path.join(tmpRoot, 'remote-models'),
+        hfEndpoint: `http://127.0.0.1:${httpPort}`,
     });
     await new Promise((resolve) => srv.wss.on('listening', resolve));
     const wsPort = srv.address().port;
@@ -67,24 +77,20 @@ async function main() {
         assert(remoteId && hub.router.listNodes().length === 2, 'hub sees both local and remote nodes');
         console.log(`[ok] Connected remote node ${remoteId} at ${wsUrl}`);
 
-        // 5. Remote Model Auto-Provisioning (server pulls directly from HTTP mirror + verifies SHA-256)
+        // 5. Add a Hugging Face model on the server: it downloads there (sha256 checked) and its catalog updates.
         let progressEvents = 0;
         const unsub = hub.onEvent((evt) => {
-            if (evt.type === 'model:progress' && evt.nodeId === remoteId) progressEvents++;
+            if (evt.type === 'model:progress' && evt.nodeId === remoteId && evt.jobId === 'remote-add') progressEvents++;
         });
-        const prov = await hub.provisionModel(remoteId, {
-            id: 'mock-provision-model',
-            files: [{
-                rel: 'model.safetensors',
-                url: `http://127.0.0.1:${httpPort}/weights/mock.safetensors`,
-                sha256: expectedSha,
-            }],
-        });
+        const seen = await hub.inspectModel(remoteId, 'acme/mock');
+        assert(seen.source === 'hf' && seen.files === 2 && seen.bytes === mockPayload.byteLength + 2, `inspected on the server: ${JSON.stringify(seen)}`);
+        const prov = await hub.addModel(remoteId, 'acme/mock', { jobId: 'remote-add' });
         unsub();
-        assert(prov.provisioned && prov.provisioned.cached === false, 'remote provisioned model fresh');
-        assert(fs.existsSync(path.join(prov.provisioned.path, 'model.safetensors')), 'provisioned file exists on remote');
+        assert(prov.added && prov.added.cached === false, 'remote model added fresh');
+        assert(fs.existsSync(path.join(prov.added.path, 'model.safetensors')), 'downloaded file exists on remote');
+        assert((hub.catalogs.get(remoteId) || []).some((m) => m.id === 'acme/mock' && m.installed), 'remote catalog lists it');
         assert(progressEvents > 0, `expected progress events, got ${progressEvents}`);
-        console.log(`[ok] Remote auto-provisioning + SHA-256 verification (${progressEvents} progress events)`);
+        console.log(`[ok] Hugging Face model added on the server, sha256 checked (${progressEvents} progress events)`);
 
         // 6. Private asset push (local -> remote peer)
         const loraBytes = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);

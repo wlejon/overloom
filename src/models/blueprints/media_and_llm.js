@@ -3,6 +3,7 @@
 'use strict';
 
 const fs = require('fs');
+const path = require('path');
 const { createMediaValue } = require('../../ir/types.js');
 const { ensureTensorInit } = require('../../fabric/hardware.js');
 const { readPngProvenance } = require('../../ir/adapters/png_provenance.js');
@@ -52,7 +53,14 @@ const LLM_DIRECTOR_BLUEPRINT = {
         const maxTokens = Math.max(16, Math.min(200, Math.round(ctx.params.maxTokens || 64)));
         const seed = Math.floor(ctx.params.seed || 42) >>> 0;
 
-        const modelPath = ctx.store ? ctx.store.find(modelName) : null;
+        let modelPath = ctx.store ? ctx.store.find(modelName) : null;
+        // A GGUF repo installs as a folder holding the .gguf and no safetensors.
+        if (modelPath && !modelPath.endsWith('.gguf')) {
+            let names = [];
+            try { names = fs.readdirSync(modelPath); } catch (_) {}
+            const gguf = names.filter((n) => /\.gguf$/i.test(n) && !/mmproj|imatrix/i.test(n));
+            if (gguf.length > 0 && !names.some((n) => /\.safetensors$/i.test(n))) modelPath = path.join(modelPath, gguf[0]);
+        }
         if (modelPath && typeof bro !== 'undefined' && bro.lm && typeof bro.lm.loadHf === 'function') {
             const cacheKey = `llm:${modelPath}@${ctx.deviceIndex}`;
             let loaded = ctx.weightCache ? ctx.weightCache.get(cacheKey) : null;

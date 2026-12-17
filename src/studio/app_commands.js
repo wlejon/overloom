@@ -250,6 +250,7 @@ const commands = {
     // ── Keyboard & palette ───────────────────────────────────────────────────
     _closeTopOverlay() {
         if (this.cmdPalette.isOpen()) { this.cmdPalette.close(); return true; }
+        if (this.addModelDialog.isOpen()) { this.addModelDialog.close(); return true; }
         if (this.sweepModal.isOpen()) { this.sweepModal.close(); return true; }
         if (this.launcher.isOpen()) { this.launcher.close(); return true; }
         if (this.computeDrawer.isOpen()) { this.computeDrawer.close(); return true; }
@@ -310,6 +311,7 @@ const commands = {
             { group: 'View', title: 'Flow', shortcut: '3', run: () => this.setLens('flow') },
             { group: 'View', title: 'Fit the Flow to the view', run: () => { this.setLens('flow'); this.flowView.fitToView(); } },
             { group: 'Machines', title: 'Servers & Models', run: () => this.openCompute() },
+            { group: 'Machines', title: 'Add a model (Hugging Face or a folder)…', run: () => this.openAddModel() },
             { group: 'File', title: 'Export', shortcut: mk('E'), run: () => this.exportCurrent() },
             { group: 'File', title: 'Save project', shortcut: mk('S'), run: () => this.saveProject() },
             { group: 'File', title: 'Save project as…', shortcut: `Shift+${mk('S')}`, run: () => this.saveProjectAs() },

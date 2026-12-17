@@ -11,6 +11,14 @@ const { createDefaultRegistry } = require('../models/registry.js');
 const { base64ToBytes, bytesToBase64, serializeMediaForWire } = require('./remote_server.js');
 const { FlowGraph } = require('../ir/graph.js');
 const { decodeSplatCloud } = require('../ir/splat_cloud.js');
+const { handleModelCall } = require('./model_rpc.js');
+
+/** An RPC failure as an Error, keeping the far side's `code` ('gated', 'not-found', ...). */
+function rpcError(msg, fallback) {
+    const e = new Error(msg.error || fallback);
+    if (msg.code) e.code = msg.code;
+    return e;
+}
 
 function decodeRemoteMedia(mediaValue) {
     if (!mediaValue || typeof mediaValue !== 'object') return mediaValue;
@@ -100,7 +108,7 @@ class LocalWorkerTransport {
                     if (!p) return;
                     this.pending.delete(msg.reqId);
                     if (msg.ok) p.resolve(msg.result);
-                    else p.reject(new Error(msg.error || 'Worker RPC failed'));
+                    else p.reject(rpcError(msg, 'Worker RPC failed'));
                 }
             };
             w.onerror = (err) => {
@@ -178,17 +186,8 @@ class DirectLocalTransport {
                 blueprints: this.registry.describeAll(),
             };
         }
-        if (method === 'scanModels') {
-            return { catalog: this.store.scanInstalled(), dirs: this.store.getSearchDirs() };
-        }
-        if (method === 'provisionModel') {
-            const provisioned = await this.store.provision(params.modelIdOrSpec, {
-                hfToken: params.hfToken,
-                force: Boolean(params.force),
-                onProgress: (p) => this._emit({ type: 'model:progress', nodeId: 'local', progress: p }),
-            });
-            return { provisioned, catalog: this.store.listCatalog() };
-        }
+        const modelResult = await handleModelCall(this.store, method, params, (e) => this._emit(e), 'local');
+        if (modelResult !== undefined) return modelResult;
         if (method === 'cancelRun') {
             if (params.runId) this.executor.cancelRun(params.runId);
             else this.executor.cancelAll();
@@ -303,7 +302,7 @@ class RemotePeerTransport {
                     if (!p) return;
                     this.pending.delete(msg.reqId);
                     if (msg.ok) p.resolve(msg.result);
-                    else p.reject(new Error(msg.error || 'Remote RPC error'));
+                    else p.reject(rpcError(msg, 'Remote RPC error'));
                 }
             };
 
@@ -406,7 +405,10 @@ class FabricHub {
         await this.local.start();
         const probe = await this.local.call('probe');
         this._ingestProbe('local', probe);
-        const scan = await this.local.call('scanModels');
+        // bro's own model folders (BRO_MODELS, the models.dirs setting) are
+        // known only in the main realm; the Worker is told them.
+        const broDirs = typeof bro !== 'undefined' && bro.models && Array.isArray(bro.models.dirs) ? bro.models.dirs : [];
+        const scan = await this.local.call('scanModels', { extraDirs: broDirs });
         this._ingestCatalog('local', scan.catalog || []);
         return {
             nodes: this.router.listNodes(),
@@ -486,12 +488,31 @@ class FabricHub {
         return res;
     }
 
+    /** Install a catalog model (by id) on `nodeId`; progress arrives as 'model:progress' events with `jobId`. */
     async provisionModel(nodeId, modelIdOrSpec, opts = {}) {
-        const res = await this.getTransport(nodeId).call('provisionModel', {
-            modelIdOrSpec,
-            hfToken: opts.hfToken,
-            force: Boolean(opts.force),
-        });
+        const res = await this.getTransport(nodeId).call('provisionModel', { modelIdOrSpec, jobId: opts.jobId });
+        if (Array.isArray(res.catalog)) this._ingestCatalog(nodeId, res.catalog);
+        return res;
+    }
+
+    /** What a typed model source is, as `nodeId` sees it (its disk, its Hugging Face token). */
+    inspectModel(nodeId, source, opts = {}) {
+        return this.getTransport(nodeId).call('inspectModel', { source, folder: opts.folder });
+    }
+
+    /** Download (or link) a model on `nodeId`. */
+    async addModel(nodeId, source, opts = {}) {
+        const res = await this.getTransport(nodeId).call('addModel', { source, jobId: opts.jobId, folder: opts.folder });
+        if (Array.isArray(res.catalog)) this._ingestCatalog(nodeId, res.catalog);
+        return res;
+    }
+
+    cancelModelAdd(nodeId, jobId) {
+        return this.getTransport(nodeId).call('cancelModelAdd', { jobId });
+    }
+
+    async unlinkModel(nodeId, p) {
+        const res = await this.getTransport(nodeId).call('unlinkModel', { path: p });
         if (Array.isArray(res.catalog)) this._ingestCatalog(nodeId, res.catalog);
         return res;
     }

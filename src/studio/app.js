@@ -12,6 +12,7 @@ const { StageView } = require('./stage/stage_view.js');
 const { SweepModal } = require('./stage/sweep_modal.js');
 const { FlowView } = require('./flow/flow_view.js');
 const { ComputeDrawer } = require('./compute/compute_drawer.js');
+const { AddModelDialog } = require('./compute/add_model.js');
 const { CommandPalette } = require('./command_palette.js');
 const { Inspector } = require('./inspector/inspector.js');
 const { ConnectionManager } = require('./connections.js');
@@ -52,7 +53,10 @@ class OverloomApp {
         this.hub.onEvent((evt) => {
             if (evt.type === 'node:start') this.flowView.setNodeStatus(evt.nodeId, { state: 'running' });
             else if (evt.type === 'node:done') this.flowView.setNodeStatus(evt.nodeId, { state: evt.cached ? 'cached' : 'done', ms: evt.elapsedMs || 0 });
-            else if (evt.type === 'model:progress') this.computeDrawer.setProvisionProgress(evt.progress);
+            else if (evt.type === 'model:progress') {
+                this.computeDrawer.setProvisionProgress(evt.progress);
+                this.addModelDialog.onProgress(evt);
+            }
         });
         this._bindGlobalDrop();
         this._bindKeyboard();
@@ -113,6 +117,7 @@ class OverloomApp {
                 <div class="modal-backdrop" id="sweep-backdrop"></div>
                 <div class="modal-backdrop" id="cmd-backdrop"></div>
                 <div class="modal-backdrop" id="launcher-backdrop"></div>
+                <div class="modal-backdrop" id="add-model-backdrop"></div>
                 <div id="toasts"></div>
             </div>
         `;
@@ -160,9 +165,23 @@ class OverloomApp {
                     this._modelsChanged();
                     this.toast(`${modelId} is ready on ${this.labelFor(nodeId)}`, { kind: 'ok' });
                 } catch (err) {
+                    this.computeDrawer.setProvisionProgress(null);
                     this.toast(`Download failed: ${err.message}`, { kind: 'bad' });
                 }
             },
+            onAddModel: (opts) => this.openAddModel(opts),
+            onUnlinkModel: async (nodeId, p) => {
+                try {
+                    await this.hub.unlinkModel(nodeId, p);
+                    this._modelsChanged();
+                } catch (err) {
+                    this.toast(err.message, { kind: 'bad' });
+                }
+            },
+        });
+        this.addModelDialog = new AddModelDialog(q('#add-model-backdrop'), {
+            hub: this.hub,
+            onChanged: () => this._modelsChanged(),
         });
 
         root.querySelectorAll('.lens-tab').forEach((btn) => btn.addEventListener('click', () => this.setLens(btn.dataset.lens)));
@@ -197,7 +216,8 @@ class OverloomApp {
         const seen = new Set();
         for (const n of this.hub.router.listNodes()) {
             for (const m of (this.hub.catalogs.get(n.id) || [])) {
-                if (!m || !m.installed || m.family === 'sd15-legacy') continue;
+                // A model no workspace runs (say an SDXL folder) stays out of the pickers.
+                if (!m || !m.installed || m.family === 'sd15-legacy' || m.supported === false) continue;
                 if (modalityFilter && m.modality !== modalityFilter) continue;
                 const key = `${m.id}@${n.id}`;
                 if (seen.has(key)) continue;
@@ -245,6 +265,42 @@ class OverloomApp {
         const r = workspaceReadiness(ws, this.collectInstalledModels());
         if (!r.ready) return `Needs ${r.missing.join(' and ')}`;
         return r.where.length ? `Runs on ${r.where.join(', ')}` : '';
+    }
+
+    /**
+     * The Add a model dialog. @param {object} [opts] { nodeId, modality, onAdded(id), want }
+     * `want`: the model id a parameter asks for; a catalog model's repo is filled in.
+     */
+    openAddModel(opts = {}) {
+        const installed = opts.want && this.collectInstalledModels().some((m) => m.id === opts.want);
+        const known = opts.want && !installed && !opts.source ? this._catalogEntry(opts.want) : null;
+        if (known && known.hfRepo) opts = Object.assign({}, opts, { source: known.hfRepo, folder: known.id });
+        this.addModelDialog.open(opts);
+    }
+
+    /** A model's catalog entry on any connected machine (installed or not), or null. */
+    _catalogEntry(id) {
+        for (const list of this.hub.catalogs.values()) {
+            const hit = (list || []).find((m) => m && m.id === id);
+            if (hit) return hit;
+        }
+        return null;
+    }
+
+    /** Add a model for the first model parameter of this workspace that has none, and select it there. */
+    _addModelForWorkspace() {
+        const installed = this.collectInstalledModels();
+        for (const node of this.graph.nodes.values()) {
+            const bp = this.hub.blueprints.get(node.blueprint);
+            for (const p of (bp && bp.params) || []) {
+                const want = node.params[p.key];
+                if (p.type !== 'model' || installed.some((m) => m.id === want)) continue;
+                const modality = p.modalityFilter || bp.modelFilter || null;
+                this.openAddModel({ modality, want, onAdded: (id) => this.editParam(node, p.key, id, {}) });
+                return;
+            }
+        }
+        this.openAddModel();
     }
 
     _modelsChanged() {
@@ -362,8 +418,9 @@ class OverloomApp {
             sub = 'Connecting to your GPU server…';
         } else {
             const what = r.ready ? needs.missing.join(' and ') : r.missing.join(' and ');
-            sub = `This needs ${escapeHtml(what)}, and no connected machine has it. Connect a GPU server that does, or download one.`;
-            actions.push({ label: 'Servers & Models', primary: true, run: () => this.openCompute() });
+            sub = `This needs ${escapeHtml(what)}, and no connected machine has it. Add one from Hugging Face or a folder on disk, or connect a GPU server that has it.`;
+            actions.push({ label: 'Add a model…', primary: true, run: () => this._addModelForWorkspace() });
+            actions.push({ label: 'Servers & Models', run: () => this.openCompute() });
         }
         this.stageView.showEmpty({ icon: ws.icon, title: ws.title, sub, actions });
     }

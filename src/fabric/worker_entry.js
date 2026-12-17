@@ -8,6 +8,7 @@ const { ModelStore } = require('./store.js');
 const { WeightResidencyCache } = require('./router.js');
 const { FlowExecutor } = require('./executor.js');
 const { createDefaultRegistry } = require('../models/registry.js');
+const { handleModelCall } = require('./model_rpc.js');
 
 ensureTensorInit();
 
@@ -53,6 +54,7 @@ function sendError(reqId, err) {
         reqId,
         ok: false,
         error: err ? String(err.message || err) : 'Unknown worker error',
+        code: err && err.code ? String(err.code) : undefined,
     });
 }
 
@@ -75,24 +77,9 @@ self.onmessage = async (ev) => {
             return;
         }
 
-        if (method === 'scanModels') {
-            if (params && Array.isArray(params.extraDirs)) {
-                for (const d of params.extraDirs) {
-                    if (!store.extraDirs.includes(d)) store.extraDirs.push(d);
-                }
-            }
-            const catalog = store.scanInstalled();
-            sendResponse(reqId, { catalog, dirs: store.getSearchDirs() });
-            return;
-        }
-
-        if (method === 'provisionModel') {
-            const res = await store.provision(params.modelIdOrSpec, {
-                hfToken: params.hfToken,
-                force: Boolean(params.force),
-                onProgress: (p) => sendEvent({ type: 'model:progress', nodeId: 'local', progress: p }),
-            });
-            sendResponse(reqId, { provisioned: res, catalog: store.listCatalog() });
+        const modelResult = await handleModelCall(store, method, params, sendEvent, 'local');
+        if (modelResult !== undefined) {
+            sendResponse(reqId, modelResult);
             return;
         }
 

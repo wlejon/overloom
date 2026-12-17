@@ -7,7 +7,7 @@
   "categories": ["Graphics", "AudioVideo", "Development"],
   "keywords": ["ai", "synthesis", "gpu", "media", "studio", "fabric", "dit", "diffusion", "vulkan", "cuda", "metal"],
   "singleInstance": false,
-  "permissions": ["files", "net"],
+  "permissions": ["files", "net", "env"],
   "fileTypes": [
     {
       "name": "Overloom Project",

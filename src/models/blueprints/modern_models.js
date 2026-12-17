@@ -80,7 +80,7 @@ const MODERN_IMAGE_BLUEPRINT = {
         const modelName = String(ctx.params.model || 'sana-600m');
         const modelDir = ctx.store ? ctx.store.find(modelName) : null;
         if (!modelDir) {
-            throw new Error(`Model '${modelName}' is not on this machine or any connected server. Add a GPU server that has it in Servers & Models.`);
+            throw new Error(`Model '${modelName}' is not on this machine or any connected server. Add it with Add a model… (a Hugging Face repo or a folder), or connect a GPU server that has it.`);
         }
 
         const promptPayload = ctx.inputs.prompt && ctx.inputs.prompt.payload;

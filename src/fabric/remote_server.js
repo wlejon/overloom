@@ -11,6 +11,7 @@ const { WeightResidencyCache } = require('./router.js');
 const { FlowExecutor } = require('./executor.js');
 const { createDefaultRegistry } = require('../models/registry.js');
 const { encodeSplatCloud } = require('../ir/splat_cloud.js');
+const { handleModelCall } = require('./model_rpc.js');
 
 function bytesToBase64(u8) {
     if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
@@ -155,6 +156,7 @@ function startOverloomServer(options = {}) {
     const store = new ModelStore({
         extraDirs: options.modelDirs || [],
         installDir: options.installDir || null,
+        hfEndpoint: options.hfEndpoint || null,
     });
     const hwInit = probeLocalHardware(nodeId, label);
     const primaryBudget = hwInit.devices[0] ? hwInit.devices[0].budgetBytes : 12 * 1024 * 1024 * 1024;
@@ -232,33 +234,10 @@ function startOverloomServer(options = {}) {
                     return;
                 }
 
-                if (method === 'scanModels') {
-                    sendJson(ws, {
-                        kind: 'response',
-                        reqId,
-                        ok: true,
-                        result: { catalog: store.scanInstalled(), dirs: store.getSearchDirs() },
-                    });
-                    return;
-                }
-
-                if (method === 'provisionModel') {
-                    const provisioned = await store.provision(params.modelIdOrSpec, {
-                        hfToken: params.hfToken,
-                        force: Boolean(params.force),
-                        onProgress: (p) => {
-                            sendJson(ws, {
-                                kind: 'event',
-                                event: { type: 'model:progress', nodeId, progress: p },
-                            });
-                        },
-                    });
-                    sendJson(ws, {
-                        kind: 'response',
-                        reqId,
-                        ok: true,
-                        result: { provisioned, catalog: store.listCatalog() },
-                    });
+                const modelResult = await handleModelCall(store, method, params,
+                    (event) => sendJson(ws, { kind: 'event', event }), nodeId);
+                if (modelResult !== undefined) {
+                    sendJson(ws, { kind: 'response', reqId, ok: true, result: modelResult });
                     return;
                 }
 
@@ -362,6 +341,7 @@ function startOverloomServer(options = {}) {
                     reqId,
                     ok: false,
                     error: errMsg,
+                    code: err && err.code ? String(err.code) : undefined,
                 });
             }
         };

@@ -2,6 +2,7 @@
 // `ctx` supplies what a control needs from the app:
 //   edit(node, key, value, { live, coalesce })  write a value (with undo), live = instant preview
 //   installedModels(modality) -> [{ id, name, nodeId, nodeLabel }]
+//   addModel({ modality, want, onAdded(id) })   open the Add a model dialog (want: the id asked for)
 
 'use strict';
 
@@ -197,8 +198,20 @@ function modelControl(wrap, node, pDesc, label, hint, val, ctx) {
     if (models.length === 0) {
         const none = document.createElement('div');
         none.className = 'control-hint';
-        none.textContent = 'No model of this kind on any connected machine. Open Servers & Models to connect one.';
+        none.textContent = 'No model of this kind on any connected machine yet.';
         list.appendChild(none);
+    }
+    if (ctx.addModel) {
+        const add = document.createElement('button');
+        add.className = 'btn model-add';
+        add.textContent = 'Add a model…';
+        add.title = 'A Hugging Face repo, a huggingface.co link, or a folder on disk';
+        add.addEventListener('click', () => ctx.addModel({
+            modality: pDesc.modalityFilter || null,
+            want: val,
+            onAdded: (id) => ctx.edit(node, pDesc.key, id, {}),
+        }));
+        list.appendChild(add);
     }
     return wrap;
 }

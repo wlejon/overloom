@@ -15,9 +15,10 @@ Overloom is a standalone cross-platform (`Linux`, `macOS`, `Windows`) multi-moda
 - **File size limits**: Keep every source file strictly under 1,000 lines.
 
 ## Verification
-Run all 4 headless suites against the sibling `bro` build before committing:
+Run all 5 headless suites against the sibling `bro` build before committing:
 ```bash
 ../bro/build-release/bro-headless --grant declared . tests/test_ir_and_fabric.js
+../bro/build-release/bro-headless --grant declared . tests/test_model_sources.js
 ../bro/build-release/bro-headless --grant declared . tests/test_dit_and_llm.js
 ../bro/build-release/bro-headless --grant declared . tests/test_remote_server.js
 ../bro/build-release/bro-headless --grant declared . tests/test_ui_visual.js

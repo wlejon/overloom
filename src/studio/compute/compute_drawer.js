@@ -59,6 +59,7 @@ class ComputeDrawer {
                             <span class="section-title">Models</span>
                             <select id="provision-target-node" style="width:auto;max-width:220px"></select>
                         </div>
+                        <button class="btn btn-primary model-add" id="btn-add-model" title="A Hugging Face repo, a huggingface.co link, or a folder on disk">Add a model…</button>
                         <label class="check-row"><input type="checkbox" id="show-missing" /> Show models that can be downloaded</label>
                         <div id="provision-progress-box" style="display:none" class="hw-card">
                             <div class="critic-row"><span id="prov-label">Downloading</span><span id="prov-pct">0%</span></div>
@@ -81,6 +82,9 @@ class ComputeDrawer {
             if (this.connections) this.connections.setPreferRemote(e.target.checked);
         });
         q('#provision-target-node').addEventListener('change', () => { this.targetChosen = true; this._renderCatalog(); });
+        q('#btn-add-model').addEventListener('click', () => {
+            if (this.callbacks.onAddModel) this.callbacks.onAddModel({ nodeId: q('#provision-target-node').value || 'local' });
+        });
         q('#show-missing').addEventListener('change', (e) => {
             this.showMissing = e.target.checked;
             this._renderCatalog();
@@ -103,6 +107,7 @@ class ComputeDrawer {
         });
     }
 
+    /** A download's progress: { id, done, total, phase }; null or phase 'ready' hides it. */
     setProvisionProgress(progress) {
         const box = this.backdrop.querySelector('#provision-progress-box');
         if (!progress || progress.phase === 'ready') {
@@ -110,10 +115,11 @@ class ComputeDrawer {
             return;
         }
         box.style.display = 'flex';
-        this.backdrop.querySelector('#prov-label').textContent = `${progress.modelId}: ${progress.file || progress.phase}`;
-        const pct = Number(progress.percent || 0).toFixed(1);
-        this.backdrop.querySelector('#prov-pct').textContent = `${pct}%`;
-        this.backdrop.querySelector('#prov-bar').style.width = `${pct}%`;
+        const pct = progress.total > 0 ? Math.min(100, (progress.done / progress.total) * 100) : 0;
+        this.backdrop.querySelector('#prov-label').textContent =
+            `${progress.id}: ${formatBytes(progress.done || 0)} of ${formatBytes(progress.total || 0)}`;
+        this.backdrop.querySelector('#prov-pct').textContent = `${pct.toFixed(1)}%`;
+        this.backdrop.querySelector('#prov-bar').style.width = `${pct.toFixed(1)}%`;
     }
 
     render(hub, connections) {
@@ -239,14 +245,26 @@ class ComputeDrawer {
                 row.innerHTML = `
                     <div style="min-width:0;display:flex;flex-direction:column">
                         <span class="model-row-name">${escapeHtml(m.name || m.id)}</span>
-                        <span class="model-row-meta">${m.bytes ? formatBytes(m.bytes) : ''}${m.name && m.name !== m.id ? ` · ${escapeHtml(m.id)}` : ''}</span>
+                        <span class="model-row-meta">${[m.bytes ? formatBytes(m.bytes) : '', m.name && m.name !== m.id ? escapeHtml(m.id) : ''].filter(Boolean).join(' · ')}</span>
+                        ${m.installed && m.supported === false ? `<span class="model-row-meta">${escapeHtml(m.label || 'Unknown model')}: no workspace runs it yet</span>` : ''}
                     </div>
                 `;
+                row.title = m.path || m.id;
                 if (m.installed) {
                     const b = document.createElement('span');
-                    b.className = 'badge ok';
-                    b.textContent = 'Installed';
+                    b.className = 'badge ' + (m.supported === false ? '' : 'ok');
+                    b.textContent = m.linked ? 'Linked' : 'Installed';
                     row.appendChild(b);
+                    if (m.linked) {
+                        const forget = document.createElement('button');
+                        forget.className = 'btn btn-sm btn-ghost';
+                        forget.textContent = 'Forget';
+                        forget.title = 'Stop listing this folder (its files stay)';
+                        forget.addEventListener('click', () => {
+                            if (this.callbacks.onUnlinkModel) this.callbacks.onUnlinkModel(targetNodeId, m.path);
+                        });
+                        row.appendChild(forget);
+                    }
                 } else {
                     const btn = document.createElement('button');
                     btn.className = 'btn btn-sm';

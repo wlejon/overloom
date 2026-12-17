@@ -100,6 +100,18 @@
 }
 .modal-title { font-size: 15px; font-weight: 600; }
 
+/* ── Add a model ─────────────────────────────────────────────────────────── */
+.add-model { width: 640px; max-width: 94vw; }
+.add-model-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; }
+.add-model-body .control-row input { flex: 1 1 auto; min-width: 0; }
+.add-model-where { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.add-model-where select { width: auto; max-width: 260px; }
+.add-model-info { display: flex; flex-direction: column; gap: 4px; min-height: 18px; font-size: 12px; }
+.add-model-info.bad { color: #fda4af; line-height: 1.45; }
+.add-model-info .model-row-name { white-space: normal; word-break: break-all; }
+.add-model-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.model-add { align-self: flex-start; margin-top: 4px; }
+
 /* ── Workspace launcher ──────────────────────────────────────────────────── */
 .launcher { width: 860px; max-width: 94vw; max-height: 88vh; }
 .launcher-grid {

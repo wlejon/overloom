@@ -34,6 +34,22 @@ In the windowed app, click the status pill at the top right to open **Servers & 
 
 ## Using Overloom
 
+### Adding a model
+
+Click **Add a model…** (under any model list, in **Servers & Models**, on a workspace that is missing its model, or from the command palette) and give it one of:
+
+- a Hugging Face repo, `owner/name` or `owner/name@revision`, or its `huggingface.co` link;
+- a model folder, a `.gguf` or a `.safetensors` file on disk (**Browse…** picks a folder on this machine).
+
+Choose the machine it goes on and click **Check**. Overloom says what the model makes, whether a workspace runs it (and why not, say for an SDXL pipeline or a repo with only PyTorch weights), and how much it downloads. **Add** then:
+
+- downloads a Hugging Face repo into that machine's model folder as `<owner>/<name>`. It fetches only what bro loads: safetensors and GGUF with their configs and tokenizers, one precision of each component's weights (the smallest), and one quantization of a GGUF repo (Q8_0 first). Each file is downloaded on a native thread, three at a time, and checked against the Hub's sha256. A cancelled or failed download carries on from where it stopped the next time. The model appears once every file is in;
+- uses a folder or file on disk where it is. Overloom remembers it, and it is listed as **Linked** in Servers & Models, where **Forget** stops listing it (its files stay).
+
+The model then shows up in the model list that opened the dialog, already selected.
+
+Gated and private repos need a Hugging Face token on the machine that downloads: `HF_TOKEN`, or the one `hf auth login` saved. Without access, **Check** says to accept the repo's terms and where. `HF_ENDPOINT` points at a mirror.
+
 ### Workspaces
 
 Click the workspace name at the top left (or press `W`) to choose what to make. Each workspace card says what it needs and whether a connected machine has it. Switching keeps every workspace's takes and settings.
@@ -68,7 +84,7 @@ Switch to **Flow** (or **Split** for the Stage and Flow side by side) to see eve
 
 - **Export** (`Ctrl+E`) asks where to save: PNG with the project embedded, WAV for speech, PLY for 3D models.
 - **Save** (`Ctrl+S`) writes an `.overloom.json` project. Drop a project or an exported PNG onto the window to reopen it; drop a plain photo to edit it.
-- Overloom finds local checkpoints through `OVERLOOM_MODELS_DIR` and `bro`'s model directories.
+- Overloom finds models in `OVERLOOM_MODELS_DIR`, `bro`'s model directories and its own `models` folder, as model folders, `<owner>/<name>` folders, or lone `.gguf`/`.safetensors` files.
 
 ## Shortcuts
 

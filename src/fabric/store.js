@@ -1,14 +1,27 @@
-// Overloom Fabric — Content-Addressed Model Store & Auto-Provisioner.
-// Discovers installed checkpoints, inspects safetensors/GGUF headers without loading weights,
-// and auto-provisions missing models over resumable streaming HTTP / Hugging Face / peer push.
+// Overloom Fabric — a machine's models.
+// Finds installed checkpoints in the model folders (a model is a folder, or a
+// Hugging Face repo installed as <owner>/<repo>), lists folders linked from
+// elsewhere on the machine, inspects safetensors/GGUF headers without loading
+// weights, and installs models from Hugging Face (model_install.js).
 
 'use strict';
 
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { sha256Hex } = require('../ir/hash.js');
 const { ensureTensorInit } = require('./hardware.js');
+const { classifyLocal } = require('./hf_repo.js');
+const { inspectSource, addFromSource } = require('./model_install.js');
+
+const LINKS_FILE = 'linked-models.json';
+
+// A folder that is a model by itself: weights or a model description at its top.
+function looksLikeModel(dir) {
+    let entries;
+    try { entries = fs.readdirSync(dir); } catch (_) { return false; }
+    return entries.some((n) => n === 'model_index.json' || n === 'config.json' || n === '.gitattributes' ||
+        /\.(safetensors|gguf)$/i.test(n));
+}
 
 // Declarative catalog of modern models for zero-manual-download provisioning.
 const MODEL_MANIFESTS = {
@@ -19,7 +32,7 @@ const MODEL_MANIFESTS = {
         modality: 'image',
         estimatedBytes: 30900 * 1024 * 1024,
         quant: 'bf16',
-        hfRepo: 'Qwen/Qwen-Image',
+        hfRepo: 'Qwen/Qwen-Image-2.1',
         files: [],
     },
     'sana-1600m': {
@@ -164,10 +177,67 @@ class ModelStore {
         this.manifests = Object.assign({}, MODEL_MANIFESTS, opts.manifests || {});
         this.installed = new Map(); // id -> descriptor
         this.activeDownloads = new Map(); // id -> { promise, abortController }
+        this.linked = null; // absolute paths, loaded on first use
+        this.hfEndpoint = opts.hfEndpoint || null; // else HF_ENDPOINT, else huggingface.co
+    }
+
+    // ── Linked folders: models used where they are ───────────────────────────
+    _linksPath() {
+        return path.join(this.getPrimaryInstallDir(), LINKS_FILE);
+    }
+
+    _loadLinks() {
+        if (this.linked) return this.linked;
+        this.linked = [];
+        try {
+            const list = JSON.parse(fs.readFileSync(this._linksPath(), 'utf8'));
+            if (Array.isArray(list)) this.linked = list.filter((p) => typeof p === 'string' && path.isAbsolute(p));
+        } catch (_) {}
+        return this.linked;
+    }
+
+    _saveLinks() {
+        fs.mkdirSync(path.dirname(this._linksPath()), { recursive: true });
+        fs.writeFileSync(this._linksPath(), JSON.stringify(this.linked, null, 2));
+    }
+
+    isLinked(p) {
+        return this._loadLinks().includes(path.resolve(p));
+    }
+
+    /** Remember a model folder (or file) elsewhere on this machine. */
+    link(p) {
+        const abs = path.resolve(p);
+        if (!this._loadLinks().includes(abs)) {
+            this.linked.push(abs);
+            this._saveLinks();
+        }
+        this.scanInstalled();
+        return abs;
+    }
+
+    /** Forget a linked folder (its files stay). */
+    unlink(p) {
+        const abs = path.resolve(p);
+        this._loadLinks();
+        this.linked = this.linked.filter((x) => x !== abs);
+        this._saveLinks();
+        this.scanInstalled();
+    }
+
+    inspect(text, opts = {}) {
+        return inspectSource(this, text, opts);
+    }
+
+    add(text, opts = {}) {
+        return addFromSource(this, text, opts);
     }
 
     getSearchDirs() {
-        return defaultSearchDirs(this.extraDirs);
+        // Where this store installs is always among where it looks.
+        const dirs = defaultSearchDirs(this.extraDirs);
+        const own = this.getPrimaryInstallDir();
+        return dirs.some((d) => path.resolve(d) === own) ? dirs : [own, ...dirs];
     }
 
     getPrimaryInstallDir() {
@@ -183,6 +253,32 @@ class ModelStore {
         const found = new Map();
         const dirs = this.getSearchDirs();
 
+        const addDir = (id, full, linked) => {
+            if (found.has(id)) return;
+            const { totalBytes, weightFiles } = dirSizeAndWeights(full, 3);
+            if (weightFiles.length === 0) return;
+            const manifest = this.manifests[id] || null;
+            const sampleHeader = inspectWeightHeader(weightFiles[0].path);
+            const c = classifyLocal(full) || {};
+            const known = c.family && c.family !== 'generic';
+            const fam = manifest ? manifest.family : (known ? c.family : inferFamily(id, weightFiles));
+            found.set(id, {
+                id,
+                name: manifest ? manifest.name : (id.includes('/') ? id.split('/').pop() : id),
+                family: fam,
+                modality: manifest ? manifest.modality : (known ? c.modality : inferModality(fam)),
+                supported: manifest ? true : c.supported !== false || !known,
+                label: c.label || '',
+                path: full,
+                bytes: totalBytes,
+                files: weightFiles.length,
+                dtypes: sampleHeader ? sampleHeader.dtypes : [],
+                tensorCount: sampleHeader ? sampleHeader.tensorCount : 0,
+                installed: true,
+                linked: Boolean(linked),
+            });
+        };
+
         for (const root of dirs) {
             if (!fs.existsSync(root)) continue;
             let entries;
@@ -191,26 +287,19 @@ class ModelStore {
                 if (ent.name.startsWith('.')) continue;
                 const full = path.join(root, ent.name);
                 if (ent.isDirectory()) {
-                    const { totalBytes, weightFiles } = dirSizeAndWeights(full, 2);
-                    if (weightFiles.length === 0) continue;
-                    const id = ent.name;
-                    if (found.has(id)) continue;
-                    const manifest = this.manifests[id] || null;
-                    const sampleHeader = inspectWeightHeader(weightFiles[0].path);
-                    const fam = manifest ? manifest.family : inferFamily(id, weightFiles);
-                    const mod = manifest ? manifest.modality : inferModality(fam);
-                    found.set(id, {
-                        id,
-                        name: manifest ? manifest.name : id,
-                        family: fam,
-                        modality: mod,
-                        path: full,
-                        bytes: totalBytes,
-                        files: weightFiles.length,
-                        dtypes: sampleHeader ? sampleHeader.dtypes : [],
-                        tensorCount: sampleHeader ? sampleHeader.tensorCount : 0,
-                        installed: true,
-                    });
+                    // <owner>/<repo>, as a Hugging Face install lays it out: an
+                    // owner folder holds model folders and is not one itself.
+                    if (!looksLikeModel(full)) {
+                        let subs = [];
+                        try { subs = fs.readdirSync(full, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith('.')); } catch (_) {}
+                        const models = subs.filter((d) => looksLikeModel(path.join(full, d.name)) &&
+                            fs.readdirSync(path.join(full, d.name)).some((n) => n === '.gitattributes' || n === 'model_index.json' || n === 'config.json' || /\.gguf$/i.test(n)));
+                        if (models.length > 0) {
+                            for (const d of models) addDir(`${ent.name}/${d.name}`, path.join(full, d.name), false);
+                            continue;
+                        }
+                    }
+                    addDir(ent.name, full, false);
                 } else if (ent.isFile() && (ent.name.endsWith('.safetensors') || ent.name.endsWith('.gguf'))) {
                     const id = ent.name.replace(/\.(safetensors|gguf)$/i, '');
                     if (found.has(id)) continue;
@@ -231,6 +320,32 @@ class ModelStore {
                     });
                 }
             }
+        }
+
+        // Linked folders and files, by their path.
+        for (const p of this._loadLinks()) {
+            if (found.has(p) || !fs.existsSync(p)) continue;
+            if (fs.statSync(p).isDirectory()) {
+                addDir(p, p, true);
+                if (found.has(p)) found.get(p).name = path.basename(p);
+                continue;
+            }
+            const c = classifyLocal(p) || {};
+            found.set(p, {
+                id: p,
+                name: path.basename(p),
+                family: c.family || 'generic',
+                modality: c.modality || 'data',
+                supported: c.supported !== false,
+                label: c.label || '',
+                path: p,
+                bytes: c.bytes || 0,
+                files: 1,
+                dtypes: [],
+                tensorCount: 0,
+                installed: true,
+                linked: true,
+            });
         }
 
         this.installed = found;
@@ -256,7 +371,7 @@ class ModelStore {
                 files: (m.files || []).length,
                 dtypes: m.quant ? [m.quant] : [],
                 installed: false,
-                provisionable: (m.files || []).length > 0,
+                provisionable: Boolean(m.hfRepo),
                 hfRepo: m.hfRepo || '',
             });
         }
@@ -278,165 +393,24 @@ class ModelStore {
     }
 
     /**
-     * Auto-provisions a model by manifest ID or explicit file spec { id, files: [{ rel, url, sha256 }] }.
-     * Resumes partial downloads with HTTP Range, verifies SHA-256 when specified, and renames atomically.
+     * Install a model from Hugging Face: a catalog id (its manifest names the
+     * repo; it installs under that id) or anything add() takes. One install
+     * of an id at a time: a second call while it runs shares it.
+     * @param {object} [opts] { signal, onProgress }
      */
-    async provision(modelIdOrSpec, opts = {}) {
-        const spec = typeof modelIdOrSpec === 'string'
-            ? this.manifests[modelIdOrSpec]
-            : modelIdOrSpec;
-        const modelId = typeof modelIdOrSpec === 'string' ? modelIdOrSpec : (spec && spec.id);
-        if (!modelId) throw new Error('Model provision requires a model id or manifest');
-
-        const existing = this.find(modelId);
-        if (existing && !opts.force) {
-            return { id: modelId, path: existing, cached: true };
-        }
-
-        if (this.activeDownloads.has(modelId)) {
-            return this.activeDownloads.get(modelId).promise;
-        }
-
-        if (!spec || !Array.isArray(spec.files) || spec.files.length === 0) {
-            // Try bro.models.fetch as a fallback on main realm
-            if (typeof bro !== 'undefined' && bro.models && typeof bro.models.fetch === 'function') {
-                const dir = await bro.models.fetch(modelId, {
-                    signal: opts.signal,
-                    onProgress: (p) => {
-                        if (opts.onProgress) {
-                            opts.onProgress({
-                                modelId,
-                                file: p.file || '',
-                                doneBytes: p.done || 0,
-                                totalBytes: p.total || 0,
-                                percent: p.total ? (p.done / p.total) * 100 : 0,
-                                phase: 'downloading',
-                            });
-                        }
-                    },
-                });
-                this.scanInstalled();
-                return { id: modelId, path: dir, cached: false };
-            }
-            throw new Error(`No downloadable file manifest registered for model '${modelId}'`);
-        }
-
-        const ac = new AbortController();
-        if (opts.signal) {
-            if (opts.signal.aborted) ac.abort(opts.signal.reason);
-            else opts.signal.addEventListener('abort', () => ac.abort(opts.signal.reason), { once: true });
-        }
-
-        const installRoot = opts.targetDir || this.getPrimaryInstallDir();
-        const stageDir = path.join(installRoot, '.staging', modelId);
-        const finalDir = path.join(installRoot, modelId);
-
-        const job = (async () => {
-            fs.mkdirSync(stageDir, { recursive: true });
-            const headersBase = {};
-            if (opts.hfToken) headersBase.Authorization = `Bearer ${opts.hfToken}`;
-
-            let completedFiles = 0;
-            const totalFiles = spec.files.length;
-
-            for (const entry of spec.files) {
-                if (ac.signal.aborted) throw new Error('Provision aborted');
-                const targetFile = path.join(stageDir, entry.rel);
-                const partFile = targetFile + '.part';
-                fs.mkdirSync(path.dirname(targetFile), { recursive: true });
-
-                if (!fs.existsSync(targetFile)) {
-                    let existingBytes = 0;
-                    if (fs.existsSync(partFile)) {
-                        try { existingBytes = fs.statSync(partFile).size; } catch (_) {}
-                    }
-                    const headers = Object.assign({}, headersBase);
-                    if (existingBytes > 0) headers.Range = `bytes=${existingBytes}-`;
-
-                    const res = await fetch(entry.url, { headers, signal: ac.signal });
-                    if (!res.ok && res.status !== 206) {
-                        throw new Error(`HTTP ${res.status} downloading ${entry.url}`);
-                    }
-                    const resuming = res.status === 206 && existingBytes > 0;
-                    const contentLen = parseInt(res.headers.get('content-length') || '0', 10) || 0;
-                    const totalBytes = resuming ? existingBytes + contentLen : contentLen;
-                    let doneBytes = resuming ? existingBytes : 0;
-
-                    const fd = fs.openSync(partFile, resuming ? 'a' : 'w');
-                    try {
-                        if (res.body && typeof res.body.getReader === 'function') {
-                            const reader = res.body.getReader();
-                            while (true) {
-                                const { value, done } = await reader.read();
-                                if (done) break;
-                                const u8 = value instanceof Uint8Array ? value : new Uint8Array(value);
-                                fs.writeSync(fd, u8, 0, u8.byteLength, null);
-                                doneBytes += u8.byteLength;
-                                if (opts.onProgress) {
-                                    opts.onProgress({
-                                        modelId,
-                                        file: entry.rel,
-                                        fileIndex: completedFiles,
-                                        fileCount: totalFiles,
-                                        doneBytes,
-                                        totalBytes,
-                                        percent: totalBytes > 0 ? Math.min(100, (doneBytes / totalBytes) * 100) : 0,
-                                        phase: 'downloading',
-                                    });
-                                }
-                            }
-                        } else {
-                            const buf = new Uint8Array(await res.arrayBuffer());
-                            fs.writeSync(fd, buf, 0, buf.byteLength, null);
-                            doneBytes += buf.byteLength;
-                        }
-                        fs.fsyncSync(fd);
-                    } finally {
-                        fs.closeSync(fd);
-                    }
-
-                    if (entry.sha256) {
-                        if (opts.onProgress) {
-                            opts.onProgress({ modelId, file: entry.rel, doneBytes, totalBytes, percent: 100, phase: 'verifying' });
-                        }
-                        const raw = new Uint8Array(fs.readFileSync(partFile));
-                        const actual = await sha256Hex(raw);
-                        if (actual.toLowerCase() !== entry.sha256.toLowerCase()) {
-                            try { fs.unlinkSync(partFile); } catch (_) {}
-                            throw new Error(`SHA-256 mismatch for ${entry.rel}: expected ${entry.sha256}, got ${actual}`);
-                        }
-                    }
-
-                    fs.renameSync(partFile, targetFile);
-                }
-                completedFiles++;
-            }
-
-            if (fs.existsSync(finalDir)) fs.rmSync(finalDir, { recursive: true, force: true });
-            fs.mkdirSync(path.dirname(finalDir), { recursive: true });
-            fs.renameSync(stageDir, finalDir);
-            this.scanInstalled();
-
-            if (opts.onProgress) {
-                opts.onProgress({
-                    modelId,
-                    file: '',
-                    fileIndex: totalFiles,
-                    fileCount: totalFiles,
-                    doneBytes: 1,
-                    totalBytes: 1,
-                    percent: 100,
-                    phase: 'ready',
-                });
-            }
-            return { id: modelId, path: finalDir, cached: false };
-        })();
-
-        this.activeDownloads.set(modelId, { promise: job, abortController: ac });
+    async provision(modelIdOrSource, opts = {}) {
+        const manifest = this.manifests[modelIdOrSource] || null;
+        const key = String(modelIdOrSource);
+        if (manifest && !manifest.hfRepo) throw new Error(`${manifest.name} has no download source.`);
+        if (this.activeDownloads.has(key)) return this.activeDownloads.get(key).promise;
+        const job = manifest
+            ? this.add(manifest.hfRepo, Object.assign({}, opts, { folder: manifest.id }))
+            : this.add(key, opts);
+        this.activeDownloads.set(key, { promise: job });
         try {
             return await job;
         } finally {
-            this.activeDownloads.delete(modelId);
+            this.activeDownloads.delete(key);
         }
     }
 

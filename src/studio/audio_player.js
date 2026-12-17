@@ -42,7 +42,7 @@ class StudioAudioPlayer {
     }
 
     /** Plays `samples` from `offsetSec`; `onEnded` fires when the clip reaches its end. */
-    play(samples, sampleRate = 22050, onEnded = null, offsetSec = 0) {
+    play(samples, sampleRate = 22050, onEnded = null, offsetSec = 0, right = null) {
         this.stop();
         if (!samples || samples.length === 0) return false;
         const ctx = this._ensureContext();
@@ -52,8 +52,10 @@ class StudioAudioPlayer {
         const part = samples.subarray(startSample);
         try {
             if (ctx.state === 'suspended' && typeof ctx.resume === 'function') ctx.resume();
-            const buf = ctx.createBuffer(1, part.length, sampleRate);
+            // `right`: a second channel (a kept music clip is stereo); speech is mono.
+            const buf = ctx.createBuffer(right ? 2 : 1, part.length, sampleRate);
             buf.getChannelData(0).set(part);
+            if (right) buf.getChannelData(1).set(right.subarray(startSample, startSample + part.length));
             const src = ctx.createBufferSource();
             src.buffer = buf;
             src.connect(ctx.destination);

@@ -61,7 +61,7 @@ Click the workspace name at the top left (or press `W`) to choose what to make. 
 - **Voice & Speech**: write a script, describe the voice, and play or export the speech (Qwen3-TTS).
 - **Directed Image**: give a short idea; a language model writes the full art direction and the image follows.
 - **Image to 3D**: describe an object; it is pictured, cut out of its backdrop and rebuilt as a 3D Gaussian splat you can orbit on the Stage and export as `.ply` (TripoSplat).
-- **Endless Music**: music that never ends and goes where you steer it (YuE2, with its VAE beside it). **Play** starts it; type another style and press **Steer** (or `Ctrl+Enter`, or pause typing) and the Stage shows which part will be in the new style and when it is heard; the **Feel** sliders (energy, mood, acoustic to electronic, how full the band is, warmth, groove) change it as it plays. **Vary** starts a different piece.
+- **Endless Music**: music that never ends and goes where you steer it (YuE2, with its VAE beside it). **Play** starts it; type another style and press **Steer** (or `Ctrl+Enter`, or pause typing) and the Stage shows which part will be in the new style and when it is heard; the **Feel** sliders (energy, mood, acoustic to electronic, how full the band is, warmth, groove) change it as it plays. **Vary** starts a different piece. **Keep 30 s** (`K`) keeps what you just heard as a stereo take, also after Stop, to play again or export as WAV.
 - **Music Pad**: four styles on the corners of a pad on the Stage. Drag the puck between them while the music plays and it moves there within a few seconds (each style is YuE2's own embedding of its words, blended by where the puck is). Rename a corner in the inspector to change what it plays.
 - **Music Map**: about forty styles laid out by how YuE2 itself hears them, so neighbours sound alike. Put up to four spots down among them (click to add, drag to move, double-click to remove) and the music goes to the styles near the spots. The styles on the map are a list you can edit under Advanced.
 
@@ -113,7 +113,8 @@ Some steps pass a **vector** rather than media: a point in a model's own space, 
 
 | Key | Action |
 | --- | --- |
-| `Space` | Run |
+| `Space` | Run (in a music workspace: Play or Stop) |
+| `K` | Keep the last 30 s of the music as a take |
 | `Esc` | Close the open panel, or cancel the run |
 | `V` | Run again with a new seed |
 | `W` | Choose a workspace |

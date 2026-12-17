@@ -283,7 +283,12 @@ const commands = {
                 return;
             }
             if (editing || mod || e.altKey) return;
-            if (e.key === ' ') { e.preventDefault(); if (!this.runs.running) this.runFlow({ recordTake: true }); return; }
+            if (e.key === ' ') {
+                e.preventDefault();
+                if (this.live.liveNodeOf(this.graph)) this.toggleLive();
+                else if (!this.runs.running) this.runFlow({ recordTake: true });
+                return;
+            }
             if (k === '1') this.setLens('stage');
             else if (k === '2') this.setLens('split');
             else if (k === '3') this.setLens('flow');
@@ -294,6 +299,7 @@ const commands = {
             else if (k === 'f' && this.stageView.stageMode === 'image') this.stageView.resetView();
             else if (k === 'f' && this.stageView.stageMode === 'scene3d') this.stageView.splat.frame();
             else if (k === 'p' && this.stageView.stageMode === 'audio') this.stageView.audioDeck.togglePlay();
+            else if (k === 'k' && this.live.liveNodeOf(this.graph)) this.keepClip(30);
             else if (k === '/') { e.preventDefault(); this.stageView.promptDock.focus(); }
         });
     },

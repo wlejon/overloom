@@ -37,6 +37,7 @@ class LiveDeck {
                 <div class="live-lane-wrap"><canvas class="live-lane"></canvas></div>
                 <div class="live-controls">
                     <button class="btn btn-primary live-play">Play</button>
+                    <button class="btn live-keep" title="Keep the last 30 s heard as a take (K)">Keep 30 s</button>
                     <div class="live-meter" title="Level"><div class="live-meter-fill"></div></div>
                     <label class="live-volume" title="Volume">Vol <input type="range" min="0" max="1" step="0.01" value="0.9"></label>
                     <span class="live-status"></span>
@@ -57,6 +58,8 @@ class LiveDeck {
         this.statusEl = q('.live-status');
         this.panels = q('.stage-panels'); // the flow's published widgets (app_live.js)
         this.playBtn.addEventListener('click', () => this._cb(this.playing ? 'onStop' : 'onPlay'));
+        this.keepBtn = q('.live-keep');
+        this.keepBtn.addEventListener('click', () => this._cb('onKeep', 30));
         q('.live-volume input').addEventListener('input', (e) => this._cb('onVolume', parseFloat(e.target.value)));
         if (typeof ResizeObserver === 'function') new ResizeObserver(() => this._drawLane()).observe(this.laneWrap);
         this.setStatus('idle');

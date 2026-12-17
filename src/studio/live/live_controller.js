@@ -50,7 +50,8 @@ class LiveController {
         const machine = this.host.machineFor(node);
         const id = `live_${Date.now().toString(36)}`;
         this.session = { id, machine, nodeId: node.id, graph };
-        this.player.stop();
+        this.player.reset();
+        this.heardFrom = { graph, nodeId: node.id, tag: '' }; // what recent() holds (kept past Stop)
         this.lastReported = -1;
         const deck = this.host.deck;
         deck.setTitle(node.title || 'Live');
@@ -102,6 +103,39 @@ class LiveController {
 
     setVolume(v) { this.player.setVolume(v); }
 
+    /**
+     * The last `seconds` this graph's live step played (also after Stop, until it
+     * starts again), as an audio output for a take; null when nothing was heard.
+     */
+    clip(graph, seconds = 30) {
+        if (!this.heardFrom || this.heardFrom.graph !== graph) return null;
+        const r = this.player.recent(seconds);
+        if (!r || r.channels[0].length < r.sampleRate * 0.5) return null;
+        const [left, right] = r.channels;
+        const peaks = [];
+        const bins = 256, size = Math.max(1, Math.floor(left.length / bins));
+        for (let b = 0; b < bins; b++) {
+            let mx = 0;
+            for (let i = b * size, e = Math.min(left.length, i + size); i < e; i++) mx = Math.max(mx, Math.abs(left[i]), right ? Math.abs(right[i]) : 0);
+            peaks.push(Number(mx.toFixed(4)));
+        }
+        return {
+            kind: 'audio',
+            metrics: {},
+            where: '',
+            audio: {
+                samples: left,
+                right: right || null,
+                sampleRate: r.sampleRate,
+                peaks,
+                durationSec: left.length / r.sampleRate,
+                script: this.heardFrom.tag || '',
+                model: '',
+            },
+            thumb: null,
+        };
+    }
+
     _feeds(graph, fromId, toId) {
         const seen = new Set();
         const walk = (id) => {
@@ -132,6 +166,7 @@ class LiveController {
         if (evt.type === 'session:stream') {
             this.player.push(evt.chunk);
         } else if (evt.type === 'session:state') {
+            if (this.heardFrom && evt.state && evt.state.tag) this.heardFrom.tag = evt.state.tag;
             this.host.deck.setState(evt.state);
         } else if (evt.type === 'session:event') {
             const e = evt.event || {};

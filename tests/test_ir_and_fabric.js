@@ -113,6 +113,37 @@ async function sessionChecks() {
     assert(constRuns === 3, `upstream reruns only for new values (ran ${constRuns}×)`);
 }
 
+// The studio's stream player over a stand-in engine whose device has played `played` frames.
+function streamPlayerChecks() {
+    const { StreamPlayer } = require('../src/studio/live/stream_player.js');
+    let played = 0, pushedFrames = 0;
+    const engine = {
+        sampleRate: 48000,
+        createStream: () => 7,
+        pushStreamSamples: (pb, inter) => { const n = Math.min(inter.length / 2, 4 * 48000 - (pushedFrames - played)); pushedFrames += n; return n; },
+        getStreamStats: () => ({ playedFrames: played, bufferedFrames: pushedFrames - played, decodedFrames: pushedFrames, underrunFrames: 0 }),
+        setPlaybackGain: () => {},
+        closeStream: () => {},
+    };
+    const p = new StreamPlayer();
+    p.ctx = engine;
+    const chunk = (k) => {
+        const L = new Float32Array(4800).fill(k + 1), R = new Float32Array(4800).fill(-(k + 1));
+        return { channels: [L, R], sampleRate: 48000, sample0: k * 4800 };
+    };
+    for (let k = 0; k < 30; k++) p.push(chunk(k));               // 3 s received
+    assert(pushedFrames === 3 * 48000, 'all of it fits the 4 s ring');
+    played = 2 * 48000 + 2400;                                     // 2.05 s heard
+    assert(p.tick() === played, 'the playhead is what the device played');
+    const r = p.recent(1);
+    assert(r.channels[0].length === 48000 && r.channels[1].length === 48000, 'the last second heard, both channels');
+    assert(r.channels[0][47999] === 21 && r.channels[1][0] === -11, `it ends at the playhead, not what waits in the ring (${r.channels[0][47999]}, ${r.channels[1][0]})`);
+    p.stop();
+    assert(p.recent(1).channels[0][47999] === 21, 'what was heard stays after stop');
+    p.reset();
+    assert(p.recent(1) === null, 'reset forgets it');
+}
+
 async function main() {
     // 1. Multi-modal port & latent-space compatibility checks
     assert(canConnectPorts({ modality: 'image' }, { modality: 'image' }).ok, 'image -> image');
@@ -123,6 +154,8 @@ async function main() {
     console.log('[ok] IR modality & latent-space compatibility');
 
     await sessionChecks();
+    streamPlayerChecks();
+    console.log('[ok] stream player: ring feed, playhead, the last seconds heard (also after stop)');
     console.log('[ok] live sessions: executor skips them, latest-value updates, playhead, actions, stream wire, stop');
 
     // 2. WeightResidencyCache LRU eviction & pinning

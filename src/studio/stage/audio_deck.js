@@ -67,7 +67,7 @@ class AudioDeck {
             this.audio = audio;
             this.columns = null;
         }
-        this.titleEl.textContent = audio && audio.model ? `Voice · ${audio.model}` : 'Audio';
+        this.titleEl.textContent = audio && audio.right ? 'Music' : audio && audio.model ? `Voice · ${audio.model}` : 'Audio';
         this.metaEl.textContent = meta;
         this.scriptEl.innerHTML = escapeHtml(audio && audio.script ? audio.script : '');
         this.scriptEl.style.display = audio && audio.script ? 'block' : 'none';
@@ -92,7 +92,7 @@ class AudioDeck {
             const ok = this.player.play(this.audio.samples, this.audio.sampleRate || 24000, () => {
                 this._stopTick();
                 this._updateUi();
-            }, from);
+            }, from, this.audio.right || null);
             if (ok) this._startTick();
         }
         this._updateUi();
@@ -107,7 +107,7 @@ class AudioDeck {
             this.player.play(this.audio.samples, this.audio.sampleRate || 24000, () => {
                 this._stopTick();
                 this._updateUi();
-            }, this.player.offsetSec);
+            }, this.player.offsetSec, this.audio.right || null);
         }
         this._draw();
         this._updateUi();

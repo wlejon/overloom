@@ -104,6 +104,7 @@ class StageView {
             onPlay: () => this._cb('onLivePlay'),
             onStop: () => this._cb('onLiveStop'),
             onVolume: (v) => this._cb('onLiveVolume', v),
+            onKeep: (seconds) => this._cb('onLiveKeep', seconds),
         });
         this.livePanels = this.liveDeck.panels;
         this.emptyEl = q('#empty-state');

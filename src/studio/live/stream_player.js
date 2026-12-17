@@ -30,6 +30,26 @@ class StreamPlayer {
         this.volume = 0.9;
         this.level = 0;         // RMS of the newest chunk, for a meter
         this.underrunAtStart = 0;
+        this.keepSeconds = 120;
+        this.history = [];      // the chunks received, planar at the stream's rate, oldest first
+    }
+
+    /**
+     * The last `seconds` heard (up to the playhead, not what waits in the ring),
+     * as planar channels at the stream's rate; null before anything has played.
+     */
+    recent(seconds) {
+        const end = this.playhead();
+        const start = Math.max(0, end - Math.round(seconds * this.rate));
+        if (end <= start || !this.history.length) return null;
+        const nCh = this.history[0].channels.length;
+        const out = Array.from({ length: nCh }, () => new Float32Array(end - start));
+        for (const c of this.history) {
+            const a = Math.max(start, c.sample0), b = Math.min(end, c.sample0 + c.channels[0].length);
+            if (b <= a) continue;
+            for (let ch = 0; ch < nCh; ch++) out[ch].set(c.channels[ch].subarray(a - c.sample0, b - c.sample0), a - start);
+        }
+        return { channels: out, sampleRate: this.rate, startSec: start / this.rate };
     }
 
     _context() {
@@ -46,6 +66,9 @@ class StreamPlayer {
         const chans = chunk.channels;
         if (!ctx || !chans || !chans.length) return;
         this.rate = chunk.sampleRate || this.rate;
+        this.history.push({ sample0: chunk.sample0 || 0, channels: chans });
+        const keepFrom = (chunk.sample0 || 0) - this.keepSeconds * this.rate;
+        while (this.history.length && this.history[0].sample0 + this.history[0].channels[0].length < keepFrom) this.history.shift();
         const er = ctx.sampleRate || this.rate;
         const L = resample(chans[0], this.rate, er);
         const R = chans.length > 1 ? resample(chans[1], this.rate, er) : L;
@@ -90,7 +113,7 @@ class StreamPlayer {
 
     playhead() {
         const s = this._stats();
-        if (!s) return 0;
+        if (!s) return this.playedAtStop || 0;
         const er = this.ctx.sampleRate || this.rate;
         return Math.min(this.pushed, Math.round(s.playedFrames * this.rate / er));
     }
@@ -111,12 +134,23 @@ class StreamPlayer {
         if (this.pb >= 0 && typeof this.ctx.setPlaybackGain === 'function') this.ctx.setPlaybackGain(this.pb, this.volume, 0.03);
     }
 
+    /** Stops playing; what was heard stays (recent()) until reset(). */
     stop() {
-        if (this.pb >= 0) { try { this.ctx.closeStream(this.pb); } catch (_) {} }
+        if (this.pb >= 0) {
+            this.playedAtStop = this.playhead();
+            try { this.ctx.closeStream(this.pb); } catch (_) {}
+        }
         this.pb = -1;
         this.queue = [];
         this.pushed = 0;
         this.level = 0;
+    }
+
+    /** Stops and forgets: a new stream starts from sample 0. */
+    reset() {
+        this.stop();
+        this.history = [];
+        this.playedAtStop = 0;
     }
 }
 

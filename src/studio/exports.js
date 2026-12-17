@@ -62,7 +62,15 @@ async function exportOutput(output, ctx) {
         if (!output.audio || !output.audio.samples) throw new Error('This take has no audio samples to export');
         const p = await askSavePath('WAV audio|wav', suggestName(output.audio.script || ctx.promptText, 'wav'));
         if (!p) return null;
-        saveWavFile(p, output.audio.samples, output.audio.sampleRate || 24000, 1);
+        const { samples, right } = output.audio;
+        if (right) {
+            // A kept music clip: stereo, interleaved for the WAV.
+            const inter = new Float32Array(samples.length * 2);
+            for (let i = 0; i < samples.length; i++) { inter[2 * i] = samples[i]; inter[2 * i + 1] = right[i]; }
+            saveWavFile(p, inter, output.audio.sampleRate || 48000, 2);
+        } else {
+            saveWavFile(p, samples, output.audio.sampleRate || 24000, 1);
+        }
         return { path: p, reveal: revealable(p) };
     }
     if (output.kind === 'scene3d') {

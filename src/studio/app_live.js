@@ -18,6 +18,22 @@ const live = {
         return null;
     },
 
+    /**
+     * The last `seconds` the live step played, kept as a take (with the flow as it
+     * was), to play, compare and export like any other; the Stage stays live.
+     */
+    keepClip(seconds = 30) {
+        const output = this.live.clip(this.graph, seconds);
+        if (!output) { this.toast('Nothing has played yet to keep'); return null; }
+        const a = output.audio;
+        const name = a.script ? a.script.split(' · ')[0] : 'Live';
+        const take = this.graph.recordTake(`${name} · ${Math.round(a.durationSec)} s`, { metrics: {} });
+        this.session.outputs.set(take.id, output);
+        this.stageView.renderTakes(this.graph, this.session.outputs);
+        this.toast(`Kept ${Math.round(a.durationSec)} s as a take`, { kind: 'ok' });
+        return take;
+    },
+
     /** What is wired into `port` of `node`, named: its text, else its title; null when nothing is. */
     upstreamLabel(node, port) {
         const e = this.graph.incomingEdges(node.id).find((x) => x.toPort === port);

@@ -162,9 +162,12 @@ class FlowView {
             const mod = getModalityInfo(bp.modality);
             const route = this.routePlan[node.id];
             const nameOf = (id) => (this.callbacks.labelForNode ? this.callbacks.labelForNode(id) : id);
+            // Where it ran or is pinned: said only when there is something to say.
             const routeText = route
                 ? `Ran on ${nameOf(route.nodeId)}${route.warmHit ? ' · warm' : ''}`
-                : (node.placement && node.placement.mode === 'pin' ? `Pinned to ${nameOf(node.placement.nodeId)}` : 'Runs where it fits best');
+                : (node.placement && node.placement.mode === 'pin' ? `Pinned to ${nameOf(node.placement.nodeId)}` : '');
+            // What the step holds, so steps of one kind tell apart (four "Corner style"s).
+            const whatText = stepSummary(node, bp);
             const st = this.nodeStatuses.get(node.id);
 
             const el = document.createElement('div');
@@ -245,7 +248,14 @@ class FlowView {
             ports.appendChild(inCol);
             ports.appendChild(outCol);
             el.appendChild(head);
-            el.appendChild(routeBar);
+            if (whatText) {
+                const what = document.createElement('div');
+                what.className = 'flow-node-what';
+                what.textContent = whatText;
+                what.title = whatText;
+                el.appendChild(what);
+            }
+            if (routeText || status.text) el.appendChild(routeBar);
             el.appendChild(ports);
             this.nodesLayer.appendChild(el);
         }
@@ -333,6 +343,18 @@ class FlowView {
             });
         });
     }
+}
+
+/** A step's gist in a line: its first text set (a style, a prompt, a script), else its model. */
+function stepSummary(node, bp) {
+    const params = node.params || {};
+    for (const p of bp.params || []) {
+        if (p.type !== 'textarea' && p.type !== 'text') continue;
+        const v = params[p.key];
+        if (typeof v === 'string' && v.trim()) return v.trim().replace(/\s+/g, ' ');
+    }
+    const m = params.model;
+    return typeof m === 'string' && m ? m : '';
 }
 
 function describeStatus(st) {

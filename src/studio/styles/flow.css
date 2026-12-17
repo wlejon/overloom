@@ -67,6 +67,15 @@
     gap: 6px;
 }
 .flow-node-title { font-size: 12px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.flow-node-what {
+    font-size: 11px;
+    color: var(--ink-dim);
+    padding: 3px 9px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
 .flow-node-route {
     font-size: 10.5px;
     color: var(--ink-muted);

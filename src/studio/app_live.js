@@ -5,6 +5,7 @@
 'use strict';
 
 const { buildControl } = require('./inspector/controls.js');
+const { JourneyRunner } = require('./live/journey.js');
 
 const live = {
     /** Start or stop this workspace's live step (on: true / false, or toggle). */
@@ -32,6 +33,25 @@ const live = {
         this.stageView.renderTakes(this.graph, this.session.outputs);
         this.toast(`Kept ${Math.round(a.durationSec)} s as a take`, { kind: 'ok' });
         return take;
+    },
+
+    /**
+     * The journey runner of pad `key` on `node` (live/journey.js): one per pad, so the
+     * inspector's small pad and the Stage's large one show the same travel. It moves
+     * the puck by editing, as a drag does, while the pad's workspace is shown.
+     */
+    journeyFor(node, key) {
+        this._journeys = this._journeys || new WeakMap();
+        let byKey = this._journeys.get(node);
+        if (!byKey) { byKey = new Map(); this._journeys.set(node, byKey); }
+        if (!byKey.has(key)) {
+            byKey.set(key, new JourneyRunner({
+                value: () => node.params[key],
+                move: (v) => this.editParam(node, key, v, { coalesce: true }),
+                alive: () => this.graph.getNode(node.id) === node,
+            }));
+        }
+        return byKey.get(key);
     },
 
     /** What is wired into `port` of `node`, named: its text, else its title; null when nothing is. */

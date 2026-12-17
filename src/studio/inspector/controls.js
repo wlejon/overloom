@@ -8,6 +8,7 @@
 //   foldState                                   Map of which control folds are open
 //   upstreamLabel(node, port) -> string|null     what is wired into a port, named (null: nothing)
 //   nodeOutput(node, port) -> Promise<value|null> the value wired into a port (runs the step making it)
+//   journey(node, key) -> JourneyRunner          the pad's journey runner (live/journey.js), one per pad
 // `opts.large` asks for the Stage's large form of a widget (a published view).
 
 'use strict';
@@ -16,6 +17,7 @@ const path = require('path');
 const { escapeHtml } = require('../ui_util.js');
 const { modelControlsControl } = require('./model_controls.js');
 const { PadWidget } = require('../widgets/pad_widget.js');
+const { formatClock } = require('../live/journey.js');
 const { MapWidget } = require('../widgets/map_widget.js');
 
 function labelRow(label, extra = '') {
@@ -103,13 +105,74 @@ function padControl(wrap, node, pDesc, label, hint, val, ctx, opts = {}) {
         const name = ctx.upstreamLabel ? ctx.upstreamLabel(node, port) : port;
         return name ? name.split(',')[0].trim() : null;
     });
-    new PadWidget(wrap.querySelector('.pad-host'), {
+    const runner = ctx.journey ? ctx.journey(node, pDesc.key) : null;
+    const pad = new PadWidget(wrap.querySelector('.pad-host'), {
         value: val,
         corners,
         large: Boolean(opts.large),
         onChange: (v) => ctx.edit(node, pDesc.key, v, { coalesce: true }),
+        onJourney: runner ? (path) => {
+            const cur = node.params[pDesc.key] || {};
+            const prev = cur.journey || {};
+            runner.reset();
+            ctx.edit(node, pDesc.key, Object.assign({}, cur, { journey: { path, minutes: prev.minutes || 3, loop: Boolean(prev.loop) } }), {});
+            pad.setValue(node.params[pDesc.key]);
+            bar.refresh();
+        } : null,
+        progress: runner ? () => runner.f : null,
     });
+    const bar = runner ? journeyBar(wrap, node, pDesc, ctx, pad, runner) : null;
+    if (runner) {
+        const off = runner.listen(() => {
+            if (!wrap.isConnected) { off(); return; }
+            pad.setValue(node.params[pDesc.key]);
+            bar.refresh();
+        });
+    }
     return wrap;
+}
+
+// Under a pad: draw a journey, travel it over some minutes, loop it, clear it.
+function journeyBar(wrap, node, pDesc, ctx, pad, runner) {
+    const el = document.createElement('div');
+    el.className = 'journey-bar';
+    el.innerHTML = `
+        <button class="btn btn-sm" data-draw title="Draw a path for the puck to travel (or Shift-drag on the pad)">Draw journey</button>
+        <button class="btn btn-sm btn-primary" data-go>Travel</button>
+        <select data-min title="How long the journey takes">${[1, 2, 3, 5, 10, 20, 30].map((m) => `<option value="${m}">${m} min</option>`).join('')}</select>
+        <label class="journey-loop"><input type="checkbox" data-loop> Loop</label>
+        <button class="btn btn-sm btn-ghost" data-clear title="Remove the journey">Clear</button>
+        <span class="journey-left"></span>`;
+    wrap.appendChild(el);
+    const q = (s) => el.querySelector(s);
+    const journey = () => (node.params[pDesc.key] || {}).journey || null;
+    const setJourney = (patch) => {
+        const cur = node.params[pDesc.key] || {};
+        ctx.edit(node, pDesc.key, Object.assign({}, cur, { journey: Object.assign({}, cur.journey, patch) }), {});
+        pad.setValue(node.params[pDesc.key]);
+    };
+    q('[data-draw]').addEventListener('click', () => pad.setDrawing(!pad.drawing));
+    pad.opts.onDrawing = (on) => q('[data-draw]').classList.toggle('active', on);
+    q('[data-go]').addEventListener('click', () => { if (runner.playing) runner.stop(); else runner.start(); refresh(); });
+    q('[data-min]').addEventListener('change', (e) => setJourney({ minutes: Number(e.target.value) }));
+    q('[data-loop]').addEventListener('change', (e) => setJourney({ loop: e.target.checked }));
+    q('[data-clear]').addEventListener('click', () => {
+        runner.reset();
+        const cur = Object.assign({}, node.params[pDesc.key] || {});
+        delete cur.journey;
+        ctx.edit(node, pDesc.key, cur, {});
+        pad.setValue(cur);
+        refresh();
+    });
+    function refresh() {
+        const j = journey();
+        for (const s of ['[data-go]', '[data-min]', '[data-loop]', '[data-clear]']) q(s).disabled = !j;
+        q('[data-go]').textContent = runner.playing ? 'Stop journey' : runner.f > 0 && runner.f < 1 ? 'Resume' : 'Travel';
+        if (j) { q('[data-min]').value = String(j.minutes || 3); q('[data-loop]').checked = Boolean(j.loop); }
+        q('.journey-left').textContent = j ? (runner.playing || runner.f > 0 ? `${formatClock(runner.remaining())} left` : formatClock((j.minutes || 3) * 60)) : 'Shift-drag on the pad to draw one';
+    }
+    refresh();
+    return { refresh };
 }
 
 // Spots on a map (vector.map) of the landmarks wired into pDesc.input, which it

@@ -2,11 +2,14 @@
 // a puck whose position is their blend (models/blueprints/vectors.js vector.pad,
 // whose weights it draws, so what it shows is what the step computes).
 // Drag or click to move the puck; each corner's share is drawn as a glow and a
-// percentage. The same widget serves the inspector (small) and the Stage (large).
+// percentage. Shift-drag (or a drag in drawing mode) draws a journey for the puck
+// to travel (live/journey.js). The same widget serves the inspector (small) and
+// the Stage (large).
 
 'use strict';
 
 const { padWeights } = require('../../models/blueprints/vectors.js');
+const { resamplePath, isJourneyStroke, drawJourney } = require('../live/journey.js');
 
 const CORNER_HUES = [200, 330, 140, 40];
 
@@ -24,6 +27,7 @@ class PadWidget {
         this.canvas.className = `pad-widget${opts.large ? ' large' : ''}`;
         host.appendChild(this.canvas);
         let dragging = false;
+        this.stroke = null; // a journey being drawn: [[x, y], …]
         const at = (e) => {
             const r = this.canvas.getBoundingClientRect();
             const m = this._margin();
@@ -33,9 +37,31 @@ class PadWidget {
                 y: Math.round(Math.max(0, Math.min(1, (e.clientY - r.top - m) / Math.max(1, r.height - 2 * m))) * 1000) / 1000,
             };
         };
-        this.canvas.addEventListener('mousedown', (e) => { dragging = true; this._set(at(e), false); });
-        this.canvas.addEventListener('mousemove', (e) => { if (dragging) this._set(at(e), false); });
-        const end = (e) => { if (dragging) { dragging = false; this._set(at(e), true); } };
+        this.canvas.addEventListener('mousedown', (e) => {
+            if (opts.onJourney && (this.drawing || e.shiftKey)) {
+                const p = at(e);
+                this.stroke = [[p.x, p.y]];
+                this.draw();
+                return;
+            }
+            dragging = true;
+            this._set(at(e), false);
+        });
+        this.canvas.addEventListener('mousemove', (e) => {
+            if (this.stroke) { const p = at(e); this.stroke.push([p.x, p.y]); this.draw(); return; }
+            if (dragging) this._set(at(e), false);
+        });
+        const end = (e) => {
+            if (this.stroke) {
+                const pts = this.stroke;
+                this.stroke = null;
+                this.setDrawing(false);
+                if (isJourneyStroke(pts)) opts.onJourney(resamplePath(pts));
+                this.draw();
+                return;
+            }
+            if (dragging) { dragging = false; this._set(at(e), true); }
+        };
         this.canvas.addEventListener('mouseup', end);
         this.canvas.addEventListener('mouseleave', end);
         if (typeof ResizeObserver === 'function') new ResizeObserver(() => this.draw()).observe(this.canvas);
@@ -45,12 +71,19 @@ class PadWidget {
     _margin() { return this.opts.large ? 28 : 18; }
 
     _set(v, final) {
-        this.value = v;
+        this.value = Object.assign({}, this.value, v); // a journey on the value stays
         this.draw();
-        if (this.opts.onChange) this.opts.onChange(Object.assign({}, v), final);
+        if (this.opts.onChange) this.opts.onChange(Object.assign({}, this.value), final);
     }
 
     setValue(v) { this.value = Object.assign({ x: 0.5, y: 0.5 }, v || {}); this.draw(); }
+
+    /** In drawing mode the next drag draws a journey instead of moving the puck. */
+    setDrawing(on) {
+        this.drawing = Boolean(on);
+        this.canvas.classList.toggle('drawing', this.drawing);
+        if (this.opts.onDrawing) this.opts.onDrawing(this.drawing);
+    }
 
     draw() {
         const cv = this.canvas;
@@ -120,6 +153,10 @@ class PadWidget {
                 g.fillText(share, right ? tx : tx + g.measureText(label).width, ty);
             }
         }
+        // The journey (kept, or being drawn).
+        const toPx = (x, y) => [m + x * sw, m + y * sh];
+        if (this.stroke) drawJourney(g, { path: this.stroke }, toPx, 0, true);
+        else if (this.value.journey) drawJourney(g, this.value.journey, toPx, this.opts.progress ? this.opts.progress() : 0);
         // The puck.
         const px = m + this.value.x * sw, py = m + this.value.y * sh;
         g.strokeStyle = 'rgba(255,255,255,0.25)';

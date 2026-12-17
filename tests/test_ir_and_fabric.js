@@ -144,6 +144,29 @@ function streamPlayerChecks() {
     assert(p.recent(1) === null, 'reset forgets it');
 }
 
+// A pad's journey on a fake clock: even resampling, the puck moved at most every 4 s, the end reached.
+function journeyChecks() {
+    const { resamplePath, isJourneyStroke, pointAt, JourneyRunner } = require('../src/studio/live/journey.js');
+    const path = resamplePath([[0, 0], [0.5, 0], [0.5, 1]], 4); // length 1.5: points at 0, 0.5, 1.0, 1.5
+    assert(JSON.stringify(path) === JSON.stringify([[0, 0], [0.5, 0], [0.5, 0.5], [0.5, 1]]), `evenly spaced (${JSON.stringify(path)})`);
+    assert(!isJourneyStroke([[0, 0], [0.01, 0], [0.02, 0]]) && isJourneyStroke(path), 'a click is not a journey');
+    assert(JSON.stringify(pointAt(path, 0.5)) === JSON.stringify([0.5, 0.25]), 'halfway along');
+    let now = 0;
+    const value = { x: 0.9, y: 0.9, journey: { path, minutes: 1, loop: false } };
+    const moves = [];
+    const r = new JourneyRunner({ value: () => value, move: (v) => { moves.push([v.x, v.y]); Object.assign(value, v); }, now: () => now });
+    r.start();
+    clearInterval(r.timer); // driven by hand below
+    assert(moves.length === 1 && moves[0][0] === 0 && moves[0][1] === 0, 'it starts at the path\'s start');
+    for (now = 1000; now <= 3000; now += 1000) r.tick();
+    assert(moves.length === 1, 'no move before 4 s');
+    now = 30000; r.tick();
+    assert(moves.length === 2 && moves[1][0] === 0.5 && moves[1][1] === 0.25 && Math.abs(r.f - 0.5) < 1e-9, `halfway at 30 s of a minute (${moves[1]})`);
+    assert(value.journey.path === path, 'the journey stays on the value');
+    now = 61000; r.tick();
+    assert(r.f === 1 && value.x === 0.5 && value.y === 1 && r.timer === 0, 'it ends at the end, and stops');
+}
+
 async function main() {
     // 1. Multi-modal port & latent-space compatibility checks
     assert(canConnectPorts({ modality: 'image' }, { modality: 'image' }).ok, 'image -> image');
@@ -155,6 +178,8 @@ async function main() {
 
     await sessionChecks();
     streamPlayerChecks();
+    journeyChecks();
+    console.log('[ok] journeys: a drawn path, travelled over its minutes, the puck moved every 4 s');
     console.log('[ok] stream player: ring feed, playhead, the last seconds heard (also after stop)');
     console.log('[ok] live sessions: executor skips them, latest-value updates, playhead, actions, stream wire, stop');
 

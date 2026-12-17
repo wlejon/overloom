@@ -165,15 +165,24 @@ class LiveDeck {
             if (c.how) { g.fillStyle = '#a3abbe'; g.fillText(c.how, a + 6, 47); }
             g.restore();
         }
-        for (const p of (this.state && this.state.planned) || []) {
-            if (p.seconds < t0 || p.seconds > t1) continue;
+        // Planned changes, in time order; a label only where the one before it has ended
+        // (a journey plans one every few seconds), the latest wins the room.
+        const planned = ((this.state && this.state.planned) || []).filter((p) => p.seconds >= t0 && p.seconds <= t1).sort((a, b) => a.seconds - b.seconds);
+        const labelled = new Set();
+        let freeFrom = Infinity;
+        for (let i = planned.length - 1; i >= 0; i--) {
+            const px = x(planned[i].seconds);
+            const end = px + 10 + g.measureText(planned[i].tag || '').width + 8;
+            if (end <= freeFrom) { labelled.add(planned[i]); freeFrom = px; }
+        }
+        for (const p of planned) {
             const px = x(p.seconds);
             g.fillStyle = '#f59e0b';
             g.beginPath();
             g.moveTo(px, 2); g.lineTo(px + 8, 7); g.lineTo(px, 12);
             g.fill();
             g.fillRect(px, 2, 1.5, h - 4);
-            g.fillText(p.tag, px + 10, 11);
+            if (labelled.has(p)) g.fillText(p.tag, px + 10, 11);
         }
         const ph = x(this.playheadSec);
         g.fillStyle = '#ffffff';

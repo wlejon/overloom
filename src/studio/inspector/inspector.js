@@ -41,6 +41,7 @@ class Inspector {
             rerender: () => this.render(),
             upstreamLabel: (node, port) => this.app.upstreamLabel(node, port),
             nodeOutput: (node, port) => this.app.upstreamValue(node, port),
+            journey: (node, key) => this.app.journeyFor(node, key),
             foldState: this.foldState,
         };
     }

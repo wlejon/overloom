@@ -1,5 +1,5 @@
 // Overloom Verification — IR, Provenance, Hardware Router, Worker Zero-Copy, and Real Pure-JS SD 1.5.
-// Run: bro-headless --grant declared /home/j/projects/overloom tests/test_ir_and_fabric.js
+// Run: bro-headless --grant declared . tests/test_ir_and_fabric.js
 
 'use strict';
 
@@ -129,7 +129,8 @@ async function main() {
         console.log(`[ok] Worker zero-copy + memoization (run1=${r1.metrics.totalElapsedMs}ms, run2=${r2.metrics.totalElapsedMs}ms, cached=${r2.metrics.nodesCached})`);
 
         // 6. Real Pure-JS SD 1.5 / LCM end-to-end generation (if local weights present on this machine)
-        const hasLcm = fs.existsSync('/home/j/projects/brodiffusion/weights/lcm-dreamshaper/unet/diffusion_pytorch_model.safetensors');
+        const localCat = hub.catalogs.get('local') || [];
+        const hasLcm = localCat.some((m) => m.id === 'lcm-dreamshaper' && m.installed);
         if (hasLcm) {
             const sdGraph = createStarterFlow('sd15-lcm');
             sdGraph.setNodeParam('synth_1', 'width', 256);

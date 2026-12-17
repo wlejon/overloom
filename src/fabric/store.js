@@ -164,7 +164,7 @@ class ModelStore {
         if (typeof bro !== 'undefined' && bro.app && bro.app.dataDir) {
             return path.join(bro.app.dataDir, 'models');
         }
-        const home = typeof os.homedir === 'function' ? os.homedir() : '/tmp';
+        const home = typeof os.homedir === 'function' ? os.homedir() : os.tmpdir();
         return path.join(home, '.local', 'share', 'overloom', 'models');
     }
 

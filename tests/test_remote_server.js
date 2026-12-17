@@ -1,10 +1,11 @@
 // Overloom Verification — Remote Compute Server (bro-server protocol), Auth, Auto-Provisioning,
 // Private Asset Push, and Hybrid Local+Remote Flow Execution.
-// Run: bro-headless --grant declared /home/j/projects/overloom tests/test_remote_server.js
+// Run: bro-headless --grant declared . tests/test_remote_server.js
 
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const http = require('http');
 const path = require('path');
 const { sha256Hex } = require('../src/ir/hash.js');
@@ -13,7 +14,7 @@ const { FabricHub } = require('../src/fabric/transport.js');
 const { createStarterFlow } = require('../src/models/registry.js');
 
 async function main() {
-    const tmpRoot = fs.mkdtempSync('/tmp/overloom-remote-test-');
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'overloom-remote-test-'));
     const mockPayload = new Uint8Array(64 * 1024);
     for (let i = 0; i < mockPayload.length; i++) mockPayload[i] = (i * 37 + 13) & 0xff;
     const expectedSha = await sha256Hex(mockPayload);

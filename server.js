@@ -1,8 +1,8 @@
-// Overloom — Headless Compute Server Entry (`bro-server /home/j/projects/overloom`).
+// Overloom — Headless Compute Server Entry (`bro-server <overloom-dir>`).
 // Runs the exact same Fabric + JS Model Blueprints as windowed mode with zero DOM/UI overhead.
 //
 // Usage:
-//   bro-server --grant declared /home/j/projects/overloom -- --port 7740 --host 0.0.0.0 --token secret
+//   bro-server --grant declared . -- --port 7740 --host 0.0.0.0 --token secret
 
 'use strict';
 

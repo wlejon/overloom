@@ -2,12 +2,16 @@
 // Exercises Stage (GPU .bk live grade, Mask Brush, Compare Wipe, 3D Orbit, Sweep Grid),
 // Flow (pan/zoom, Fit View, Glass Box .bk compile, wire status badges), Command Palette,
 // Undo/Redo, Save Project, and Compute Drawer — capturing screenshots of every state.
-// Run: bro-headless --grant declared /home/j/projects/overloom tests/test_ui_visual.js
+// Run: bro-headless --grant declared . tests/test_ui_visual.js
 
 'use strict';
 
 const fs = require('fs');
-const outDir = '/home/j/.gemini/antigravity-cli/brain/6c67c533-aaf7-495b-9a06-c30ebe8a1eb4/scratch/overloom_ui_v2';
+const os = require('os');
+const path = require('path');
+const outDir = (typeof process !== 'undefined' && process.env && process.env.OVERLOOM_SCREENSHOT_DIR)
+    ? process.env.OVERLOOM_SCREENSHOT_DIR
+    : path.join(os.tmpdir(), 'overloom-ui-screenshots');
 fs.mkdirSync(outDir, { recursive: true });
 
 // 1. Wait for initial boot + first multi-modal render + Take 1

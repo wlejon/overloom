@@ -6,6 +6,7 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { FlowGraph } = require('../ir/graph.js');
 const { saveProjectFile, loadProjectFile, listSavedProjects } = require('../ir/project_io.js');
@@ -518,7 +519,7 @@ class OverloomApp {
         if (!img || !img.rgba) { this.toast('Nothing rendered to export yet'); return; }
         const outDir = (typeof bro !== 'undefined' && bro.app && bro.app.dataDir)
             ? path.join(bro.app.dataDir, 'exports')
-            : '/tmp/overloom-exports';
+            : path.join(os.tmpdir(), 'overloom-exports');
         fs.mkdirSync(outDir, { recursive: true });
         const outPath = path.join(outDir, `overloom_${Date.now()}.png`);
         const prov = this.graph.createProvenance(this.graph.stage.primaryNodeId, {
@@ -533,7 +534,7 @@ class OverloomApp {
         if (!audioVal || !audioVal.payload || !audioVal.payload.samples) return;
         const outDir = (typeof bro !== 'undefined' && bro.app && bro.app.dataDir)
             ? path.join(bro.app.dataDir, 'exports')
-            : '/tmp/overloom-exports';
+            : path.join(os.tmpdir(), 'overloom-exports');
         fs.mkdirSync(outDir, { recursive: true });
         const outPath = path.join(outDir, `overloom_${Date.now()}.wav`);
         saveWavFile(outPath, audioVal.payload.samples, audioVal.sampleRate || 22050, 1);

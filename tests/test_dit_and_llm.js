@@ -1,10 +1,11 @@
 // Overloom Verification — Pure-JS PixArt-Sigma DiT (28L + T5-XXL), SD1.5 img2img/inpaint/schedulers/LoRA,
 // Local LLM Prompt Director, Branch Sweep Engine, WAV Export, and Project Persistence.
-// Run: bro-headless --grant declared /home/j/projects/overloom tests/test_dit_and_llm.js
+// Run: bro-headless --grant declared . tests/test_dit_and_llm.js
 
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { FabricHub } = require('../src/fabric/transport.js');
 const { runBranchSweep } = require('../src/fabric/sweep.js');
@@ -14,7 +15,7 @@ const { createStarterFlow } = require('../src/models/registry.js');
 const { FlowGraph } = require('../src/ir/graph.js');
 
 async function main() {
-    const tmpDir = fs.mkdtempSync('/tmp/overloom-m2-test-');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'overloom-m2-test-'));
     const hub = new FabricHub({ useWorker: false });
 
     try {
@@ -93,7 +94,8 @@ async function main() {
         }
 
         // 5. SD 1.5 img2img + painted mask inpainting + DPM-Solver++ + synthetic on-GPU LoRA hot-patch
-        const hasLcm = fs.existsSync('/home/j/projects/brodiffusion/weights/lcm-dreamshaper/unet/diffusion_pytorch_model.safetensors');
+        const localCat = hub.catalogs.get('local') || [];
+        const hasLcm = localCat.some((m) => m.id === 'lcm-dreamshaper' && m.installed);
         if (hasLcm) {
             // Create a real tiny rank-2 LoRA safetensors targeting UNet conv_in.weight (320 x 4*3*3 = 320 x 36)
             const loraPath = path.join(tmpDir, 'test_sd15_lora.safetensors');
@@ -132,7 +134,7 @@ async function main() {
         }
 
         // 6. Real Pure-JS 28-Layer PixArt-Sigma DiT + T5-XXL + AutoencoderKL VAE
-        const hasPixart = fs.existsSync('/home/j/projects/brodiffusion/weights/pixart-sigma/transformer/diffusion_pytorch_model.safetensors');
+        const hasPixart = localCat.some((m) => m.id === 'pixart-sigma' && m.installed);
         if (hasPixart) {
             const g = createStarterFlow('pixart-dit');
             g.setNodeParam('dit_1', 'width', 256);

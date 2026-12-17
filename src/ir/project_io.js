@@ -3,13 +3,14 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { FlowGraph } = require('./graph.js');
 
 function getProjectsDir() {
     const base = (typeof bro !== 'undefined' && bro.app && bro.app.dataDir)
         ? bro.app.dataDir
-        : '/tmp/overloom-data';
+        : path.join(os.tmpdir(), 'overloom-data');
     const dir = path.join(base, 'projects');
     fs.mkdirSync(dir, { recursive: true });
     return dir;

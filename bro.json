@@ -2,9 +2,10 @@
   "id": "org.overloom.Studio",
   "name": "Overloom",
   "version": "0.1.0",
-  "description": "Hardware-routed multi-modal AI synthesis and creative studio on bro",
+  "description": "Hardware-routed multi-modal AI synthesis and creative studio built natively on bro",
+  "icon": "assets/icon.svg",
   "categories": ["Graphics", "AudioVideo", "Development"],
-  "keywords": ["ai", "synthesis", "gpu", "media", "studio", "fabric"],
+  "keywords": ["ai", "synthesis", "gpu", "media", "studio", "fabric", "dit", "diffusion", "vulkan", "cuda", "metal"],
   "singleInstance": false,
   "permissions": ["files", "net"],
   "fileTypes": [

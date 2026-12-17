@@ -8,6 +8,7 @@
 //   foldState                                   Map of which control folds are open
 //   upstreamLabel(node, port) -> string|null     what is wired into a port, named (null: nothing)
 //   wiredFrom(node, port) -> string|null         the step and output wired into a port ("Script · Lines")
+//   liveOptions(node, key) -> [string]|null      a select's options now (the apps playing sound, the cameras)
 //   nodeOutput(node, port) -> Promise<value|null> the value wired into a port (runs the step making it)
 //   journey(node, key) -> JourneyRunner          the pad's journey runner (live/journey.js), one per pad
 // `opts.large` asks for the Stage's large form of a widget (a published view).
@@ -246,7 +247,13 @@ function sliderControl(wrap, node, pDesc, label, hint, val, ctx) {
 }
 
 function selectControl(wrap, node, pDesc, label, hint, val, ctx) {
-    const options = pDesc.options || [];
+    // A list that changes with the machine (the apps playing sound, the cameras) is asked
+    // for when drawn; the value set keeps its place even when it is not in the list now.
+    let options = pDesc.options || [];
+    if (pDesc.liveOptions && ctx.liveOptions) {
+        try { options = ctx.liveOptions(node, pDesc.key) || options; } catch (_) {}
+        if (val !== undefined && !options.map(String).includes(String(val))) options = options.concat([val]);
+    }
     // Plain words read as words (steady -> Steady); ids such as dpmpp_2m stay as they are.
     const word = (s) => (/^[a-z][a-z -]*$/.test(s) ? s.charAt(0).toUpperCase() + s.slice(1) : s);
     const nameOf = (o) => (pDesc.optionLabels && pDesc.optionLabels[o]) || (pDesc.key === 'resolution' ? resolutionLabel(o) : word(String(o)));

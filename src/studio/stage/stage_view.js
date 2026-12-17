@@ -13,6 +13,7 @@ const { drawRgbaTo2DCanvas } = require('../gpu_viewport.js');
 const { SplatViewer } = require('./splat_viewer.js');
 const { AudioDeck } = require('./audio_deck.js');
 const { ItemsPanel } = require('./items_panel.js');
+const { StreamView } = require('./stream_view.js');
 const { LiveDeck } = require('./live_deck.js');
 const { ImageTools } = require('./image_tools.js');
 const { TakesStrip } = require('./takes_strip.js');
@@ -59,6 +60,7 @@ class StageView {
 
                     <div class="audio-view" id="audio-view"></div>
                     <div class="live-view" id="live-view"></div>
+                    <div class="stream-view" id="stream-view"></div>
 
                     <div class="empty-state visible" id="empty-state">
                         <div class="empty-card">
@@ -104,6 +106,8 @@ class StageView {
             onRetake: (nodeId, key) => this._cb('onRetakeItem', nodeId, key),
             onStepTake: (nodeId, key, dir) => this._cb('onStepItemTake', nodeId, key, dir),
         });
+        this.streamEl = q('#stream-view');
+        this.streamView = new StreamView(this.streamEl, { onStop: () => this._cb('onStreamStop') });
         this.liveView = q('#live-view');
         this.liveDeck = new LiveDeck(this.liveView, {
             onPlay: () => this._cb('onLivePlay'),
@@ -163,6 +167,7 @@ class StageView {
         this.sceneView.classList.toggle('visible', mode === 'scene3d');
         this.audioView.classList.toggle('visible', mode === 'audio');
         this.liveView.classList.toggle('visible', mode === 'live');
+        this.streamEl.classList.toggle('visible', mode === 'stream');
         this.splat.setVisible(mode === 'scene3d');
         if (mode !== 'image') {
             if (this.tools.maskMode) this.tools.toggleMask(false);
@@ -348,6 +353,13 @@ class StageView {
     presentLive({ chips = [] } = {}) {
         this._setMode('live');
         this.liveDeck.show();
+        this.setInfo(chips);
+    }
+
+    /** A streaming flow: its shown step, live (stage/stream_view.js). */
+    presentStream(title, { chips = [] } = {}) {
+        this._setMode('stream');
+        this.streamView.begin(title);
         this.setInfo(chips);
     }
 

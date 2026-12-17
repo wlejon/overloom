@@ -20,6 +20,7 @@ const { RunController } = require('./run_controller.js');
 const { LiveController } = require('./live/live_controller.js');
 const { installLive } = require('./app_live.js');
 const { installItems } = require('./app_items.js');
+const { installStreams } = require('./app_streams.js');
 const { Toasts } = require('./toasts.js');
 const { WORKSPACES, getWorkspace, workspaceReadiness, WorkspaceLauncher } = require('./workspaces.js');
 const { captureOutput, primaryValue, upstreamImage } = require('./outputs.js');
@@ -144,6 +145,7 @@ class OverloomApp {
             onLiveKeep: (seconds) => this.keepClip(seconds),
             onLiveKeepSong: () => this.keepSong(),
             onLiveAct: (action, args) => this.live.act(action, args),
+            onStreamStop: () => this.stopStreams(),
             onRetakeItem: (nodeId, key) => this.retakeItem(nodeId, key),
             onStepItemTake: (nodeId, key, dir) => this.stepItemTake(nodeId, key, dir),
         });
@@ -403,6 +405,7 @@ class OverloomApp {
     openWorkspace(id) {
         if (!getWorkspace(id)) return;
         if (this.runs.running) this.runs.cancel();
+        if (this.isStreaming()) this.stopStreams();
         if (!this.sessions.has(id)) this.sessions.set(id, this._newSession(id));
         this.workspaceId = id;
         this.session = this.sessions.get(id);
@@ -517,6 +520,7 @@ class OverloomApp {
         this._pushUndo(coalesce ? `${node.id}.${key}` : null);
         node.params[key] = value;
         this.live.edited(this.graph, node, value);
+        this._streamEdited(node);
         // Published widgets name what feeds them (a pad's corners): a renamed source renames them.
         if (typeof value === 'string' && this.stageView.stageMode === 'live' && (this.graph.stage.panels || []).length) this._renderStagePanels();
         if (!fromDock) this._bindPromptDock();
@@ -567,6 +571,8 @@ class OverloomApp {
 
     // ── Runs ─────────────────────────────────────────────────────────────────
     runFlow({ recordTake = false, takeLabel = null, bypassCache = false, quiet = false } = {}) {
+        // A flow with stream steps streams until stopped (app_streams.js).
+        if (this.isStreamFlow()) return quiet ? null : this.toggleStreams();
         // A workspace whose Stage shows a live step plays it rather than running it;
         // while it plays, Run (the prompt dock's Steer) hands it the edits at once.
         if (this.live.liveNodeOf(this.graph)) {
@@ -883,6 +889,7 @@ function hostOf(url) {
 installCommands(OverloomApp, { WORKSPACES });
 installLive(OverloomApp);
 installItems(OverloomApp);
+installStreams(OverloomApp);
 
 window.addEventListener('DOMContentLoaded', () => {
     const app = new OverloomApp();

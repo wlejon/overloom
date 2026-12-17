@@ -124,6 +124,13 @@ Some steps pass a **vector** rather than media: a point in a model's own space, 
 - When the step feeding the Stage ran once per item, the Stage lists its items under the result: what each was made from (a speaker and a line), ▶ to hear it alone, **Retake** to make it again with a new seed, and ‹ › to go back to an earlier take of it.
 - For example, a cast reading a script: the Script's lines go to the speech step's text, its speakers go to Pick (from a Collect of Designed Voices) and on to the speech step's Voice, and the speech goes to Join Audio.
 
+**Live steps** work on sound and pictures as they arrive. A flow with one streams when you press **Run**, until **Stop**, and the Stage shows the step chosen for it, live, with its frame rate and how long a tick takes:
+- **Microphone**; **Computer Audio**: what the computer plays, all of it, one app (the apps playing sound now are listed), or everything but one app; **Camera**; **Screen**: a display, sized for the flow.
+- **Live Sound Effect** (gain, tone, echo) and **Speakers** for sound; **Live Look** (exposure, contrast, saturation, and edges, posterize, invert or heat) for pictures.
+- A picture stays on the GPU from capture to the Stage.
+- A live step's settings apply on its next tick. Steps that are not live, wired into live ones, are made again when edited. Rewiring restarts the stream.
+- If a step fails (no camera, a locked screen), the stream stops and says why.
+
 A setting named like an input is that input's value while nothing is wired there. Once something is wired, the inspector says where the value comes from, and the prompt dock leaves it out.
 
 **Meters** measure what another step made, so Variations can chart it:

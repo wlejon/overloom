@@ -44,6 +44,12 @@ const commands = {
         this._pushUndo();
         this.graph.stage.primaryNodeId = nodeId;
         this.inspector.render();
+        // A streaming flow shows the step from its next tick; one not yet streaming starts.
+        if (this.isStreamFlow()) {
+            if (!this.isStreaming()) this.toggleStreams(true);
+            else this.stageView.presentStream(this.graph.getNode(nodeId).title);
+            return;
+        }
         this.runFlow({ recordTake: false });
     },
 
@@ -109,6 +115,7 @@ const commands = {
             this._pushUndo();
             this.graph.addEdge({ fromNode, fromPort, toNode, toPort }, this.hub.blueprints);
             this.live.edited(this.graph, this.graph.getNode(toNode));
+            this._restartStreams();
             this._renderFlow();
             this._bindPromptDock();
             this.inspector.render();
@@ -122,6 +129,7 @@ const commands = {
         const edge = this.graph.edges.get(edgeId);
         if (this.graph.removeEdge(edgeId)) {
             if (edge) this.live.edited(this.graph, this.graph.getNode(edge.toNode));
+            this._restartStreams();
             this._renderFlow();
             this._bindPromptDock();
             this.inspector.render();

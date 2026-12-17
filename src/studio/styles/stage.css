@@ -171,6 +171,19 @@
 .item-step { background: none; border: none; color: var(--ink); cursor: pointer; padding: 0 3px; }
 .item-step:disabled { color: var(--ink-dim); opacity: 0.4; cursor: default; }
 
+/* A streaming flow (stage/stream_view.js). */
+.stream-view { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; padding: 24px; }
+.stream-view.visible { display: flex; }
+.stream-stage { width: min(1200px, 100%); height: 100%; display: flex; flex-direction: column; gap: 10px; }
+.stream-head { display: flex; align-items: center; gap: 10px; }
+.stream-title { font-size: 13px; font-weight: 600; color: var(--ink-dim); text-transform: uppercase; letter-spacing: 0.08em; }
+.stream-stats { margin-left: auto; font-family: var(--mono); font-size: 12px; color: var(--ink-dim); }
+.stream-picture { align-self: center; max-width: 100%; max-height: calc(100vh - 260px); width: auto; height: auto; border-radius: var(--radius-sm); background: #000; }
+.stream-wave { width: 100%; height: 120px; border-radius: var(--radius-sm); }
+.stream-note { font-size: 12px; color: var(--ink-muted); }
+.stream-error { color: #fb7185; }
+.live-dot.on { background: #fb7185; }
+
 /* The live deck (stage/live_deck.js). */
 .live-view {
     position: absolute;

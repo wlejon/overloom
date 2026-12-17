@@ -51,6 +51,8 @@ const { MINT_BLUEPRINT, SAVED_BLUEPRINT } = require('./blueprints/mint.js');
 const { YUE2_ENDLESS_BLUEPRINT, MUSIC_TAGS_BLUEPRINT } = require('./blueprints/live_music.js');
 const { YUE2_SONGS_BLUEPRINT } = require('./blueprints/song_radio.js');
 const { SCRIPT_BLUEPRINT, COLLECT_BLUEPRINT, PICK_BLUEPRINT, JOIN_AUDIO_BLUEPRINT } = require('./blueprints/lists.js');
+const { MIC_BLUEPRINT, COMPUTER_AUDIO_BLUEPRINT, AUDIO_FX_LIVE_BLUEPRINT, SPEAKERS_BLUEPRINT } = require('./blueprints/live_audio.js');
+const { CAMERA_BLUEPRINT, SCREEN_BLUEPRINT, LIVE_LOOK_BLUEPRINT } = require('./blueprints/live_video.js');
 
 class BlueprintRegistry {
     constructor() {
@@ -85,7 +87,13 @@ class BlueprintRegistry {
             description: bp.description || '',
             inputs: bp.inputs || [],
             outputs: bp.outputs || [],
-            params: bp.params || [],
+            // A param's live options are a function of the machine (the apps playing sound):
+            // the page asks its own registry for them; the descriptor only says so.
+            params: (bp.params || []).map((p) => {
+                if (typeof p.liveOptions !== 'function') return p;
+                const copy = Object.assign({}, p, { liveOptions: true });
+                return copy;
+            }),
             streams: bp.streams || [],
             defaultInlineLang: bp.defaultInlineLang || null,
             defaultInlineSource: bp.defaultInlineSource || null,
@@ -135,7 +143,14 @@ function createDefaultRegistry() {
        .register(SCRIPT_BLUEPRINT)
        .register(COLLECT_BLUEPRINT)
        .register(PICK_BLUEPRINT)
-       .register(JOIN_AUDIO_BLUEPRINT);
+       .register(JOIN_AUDIO_BLUEPRINT)
+       .register(MIC_BLUEPRINT)
+       .register(COMPUTER_AUDIO_BLUEPRINT)
+       .register(AUDIO_FX_LIVE_BLUEPRINT)
+       .register(SPEAKERS_BLUEPRINT)
+       .register(CAMERA_BLUEPRINT)
+       .register(SCREEN_BLUEPRINT)
+       .register(LIVE_LOOK_BLUEPRINT);
     return reg;
 }
 

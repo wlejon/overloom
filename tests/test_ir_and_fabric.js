@@ -257,6 +257,59 @@ async function castChecks() {
     assert(spoken.join('|') === '150:Only the wind.:9', `recasting Ode speaks Ode's lines alone, keeping the retake (${spoken.join('|')})`);
 }
 
+// The streaming regime (fabric/streams.js): stream steps tick in the flow's order, a step
+// ticks again only when what feeds it is new, a cached step's value is handed in, and a
+// failing step stops the stream.
+async function streamChecks() {
+    const { StreamRunner } = require('../src/fabric/streams.js');
+    const { BlueprintRegistry } = require('../src/models/registry.js');
+    const reg = new BlueprintRegistry();
+    let closed = 0;
+    reg.register({
+        id: 't.src', kind: 'stream', inputs: [], outputs: [{ name: 'n', modality: 'data', stream: true }], params: [],
+        open() { let i = 0; return { tick() { i++; return i % 2 ? { n: i } : null; }, close() { closed++; } }; },
+    });
+    reg.register({
+        id: 't.scale', kind: 'stream', inputs: [{ name: 'n' }, { name: 'k' }], outputs: [{ name: 'n', modality: 'data', stream: true }], params: [],
+        open() { return { tick({ inputs, changed }) { if (inputs.n === undefined) return null; if (changed === false) return null; return { n: inputs.n * inputs.k }; }, close() { closed++; } }; },
+    });
+    reg.register({
+        id: 't.boom', kind: 'stream', inputs: [{ name: 'n' }], outputs: [], params: [],
+        open() { return { tick({ inputs }) { if (inputs.n > 3) throw new Error('boom'); return null; } }; },
+    });
+    reg.register({ id: 't.k', kind: 'deterministic', inputs: [], outputs: [{ name: 'k' }], params: [] });
+    const g = new FlowGraph({ name: 'streams' });
+    g.addNode({ id: 'scale', blueprint: 't.scale' });
+    g.addNode({ id: 'src', blueprint: 't.src' });
+    g.addNode({ id: 'k', blueprint: 't.k' });
+    g.addEdge({ fromNode: 'src', fromPort: 'n', toNode: 'scale', toPort: 'n' });
+    g.addEdge({ fromNode: 'k', fromPort: 'k', toNode: 'scale', toPort: 'k' });
+    const seen = [];
+    let failed = null;
+    let k = 10;
+    const r = new StreamRunner({
+        registry: reg,
+        valueOf: async (graph, node, port) => (port === 'k' ? k : null),
+        onTick: (latest, stats) => seen.push(`${(latest.get('scale') || {}).n}${stats.fresh.has('scale') ? '' : '='}`),
+        onError: (err, id) => { failed = `${id}: ${err.message}`; },
+    });
+    assert(StreamRunner.hasStreams(g, reg), 'a flow with stream steps streams');
+    assert(await r.start(g), 'started');
+    for (let i = 0; i < 4; i++) r.tick();
+    assert(seen.join() === '10,10=,30,30=', `source first, scale only on new numbers, k from the cached step (${seen.join()})`);
+    k = 100;
+    await r.refreshCached();
+    r.tick();
+    assert(seen[seen.length - 1] === '500', `an edited cached step's value is used (${seen[seen.length - 1]})`);
+    await r.stop();
+    assert(closed === 2 && !r.running, 'stop closes every step');
+    g.addNode({ id: 'boom', blueprint: 't.boom' });
+    g.addEdge({ fromNode: 'src', fromPort: 'n', toNode: 'boom', toPort: 'n' });
+    await r.start(g);
+    for (let i = 0; i < 6 && r.running; i++) r.tick();
+    assert(!r.running && failed === 'boom: boom', `a failing step stops the stream (${failed})`);
+}
+
 // Song Radio's sheets (models/blueprints/vocalise.js songSheet) and its step's shape.
 function songChecks() {
     const { songSheet, vocaliseSheet } = require('../src/models/blueprints/vocalise.js');
@@ -318,6 +371,8 @@ async function main() {
     journeyChecks();
     songChecks();
     await listChecks();
+    await streamChecks();
+    console.log('[ok] streams: stream steps tick in order, only on new input, with cached values handed in; a failure stops them');
     console.log('[ok] lists: a step runs per item, each item its own memo and settings (retake one line, edit one, insert one)');
     console.log('[ok] song radio: sheets per voice and seed, words of your own, its step and template');
     console.log('[ok] journeys: a drawn path, travelled over its minutes, the puck moved every 4 s');

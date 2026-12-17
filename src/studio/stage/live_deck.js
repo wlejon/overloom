@@ -6,7 +6,7 @@
 
 'use strict';
 
-const { formatClock, escapeHtml } = require('../ui_util.js');
+const { formatClock, escapeHtml, ordinal } = require('../ui_util.js');
 
 const DEFAULT_CHUNK_SECONDS = 10;
 const LANE_BEFORE = 20;
@@ -35,6 +35,7 @@ class LiveDeck {
                 </div>
                 <div class="live-now">Not playing</div>
                 <div class="live-next"></div>
+                <div class="live-heard" title="What CLAP hears in the last ten seconds, among the Music Map's styles"></div>
                 <div class="live-lane-wrap"><canvas class="live-lane"></canvas></div>
                 <div class="live-controls">
                     <button class="btn btn-primary live-play">Play</button>
@@ -58,6 +59,7 @@ class LiveDeck {
         this.dot = q('.live-dot');
         this.titleEl = q('.live-title');
         this.lockedEl = q('.live-locked');
+        this.heardEl = q('.live-heard');
         this.lockedEl.style.display = 'none';
         this.clockEl = q('.live-clock');
         this.nowEl = q('.live-now');
@@ -98,6 +100,14 @@ class LiveDeck {
 
     setTitle(text) { this.titleEl.textContent = text; }
 
+    /** What CLAP hears in what just played (models/sounds_like.js): its nearest styles, and the asked one's rank. */
+    setHeard(heard) {
+        if (!heard || !heard.top || !heard.top.length) { this.heardEl.textContent = ''; return; }
+        const names = heard.top.map((t) => escapeHtml(t.name));
+        const asked = heard.asked && heard.asked.rank > 1 ? ` <span class="muted">· ${escapeHtml(heard.asked.name)} is ${ordinal(heard.asked.rank)}</span>` : '';
+        this.heardEl.innerHTML = `<span class="muted">Sounds like</span> <b>${names[0]}</b>${names.length > 1 ? `, then ${names.slice(1).join(', ')}` : ''}${asked}`;
+    }
+
     /** 'idle' | 'starting' | 'playing' | 'stopped' | 'error', with a line of detail. */
     setStatus(status, detail = '') {
         this.status = status;
@@ -107,6 +117,7 @@ class LiveDeck {
         this.dot.className = `live-dot ${status}`;
         this.branchBtn.disabled = !this.playing;
         if (!this.playing) { this.branchList.innerHTML = ''; this._branchKey = ''; this.lockedEl.style.display = 'none'; }
+        if (status === 'idle' || status === 'starting') this.heardEl.textContent = '';
         if (status === 'idle') { this.nowEl.textContent = 'Press Play to start the stream'; this.nextEl.textContent = ''; }
         if (status === 'starting') this.nowEl.textContent = detail || 'Starting…';
         if (status === 'error') { this.nowEl.textContent = 'It stopped'; this.nextEl.textContent = detail; }

@@ -11,6 +11,7 @@
 const { StreamPlayer } = require('./stream_player.js');
 
 const TICK_MS = 100;
+const HEAR_EVERY = 10; // seconds of play between CLAP's readings of the music
 const UPDATE_DEBOUNCE_MS = 200;
 const TEXT_DEBOUNCE_MS = 1200;
 
@@ -52,6 +53,8 @@ class LiveController {
         this.session = { id, machine, nodeId: node.id, graph };
         this.player.reset();
         this.heardFrom = { graph, nodeId: node.id, tag: '' }; // what recent() holds (kept past Stop)
+        this._heardAt = 0;
+        this._hearing = false;
         this.lastReported = -1;
         const deck = this.host.deck;
         deck.setTitle(node.title || 'Live');
@@ -167,7 +170,34 @@ class LiveController {
             this.hub.sessionPlayhead(s.machine, s.id, played).catch(() => {});
         }
         const buf = this.player.buffering();
-        this.host.deck.tick({ playheadSec: played / (this.player.rate || 48000), level: this.player.level, aheadSec: buf.aheadSec, underrunSec: buf.underrunSec });
+        const playheadSec = played / (this.player.rate || 48000);
+        this.host.deck.tick({ playheadSec, level: this.player.level, aheadSec: buf.aheadSec, underrunSec: buf.underrunSec });
+        this._listen(playheadSec);
+    }
+
+    /**
+     * Every HEAR_EVERY seconds of play, what CLAP hears in the last ten (the local
+     * machine's model call soundsLike, models/sounds_like.js), for the deck. One
+     * at a time; a machine without CLAP is not asked again this session.
+     */
+    _listen(playheadSec) {
+        const s = this.session;
+        if (!s || this._hearing || this._cannotHear || playheadSec < (this._heardAt || 0) + HEAR_EVERY) return;
+        const r = this.player.recent(10);
+        if (!r || r.channels[0].length < r.sampleRate * 5) return;
+        this._heardAt = playheadSec;
+        this._hearing = true;
+        const [l, rr] = r.channels;
+        const mono = new Float32Array(l.length);
+        for (let i = 0; i < l.length; i++) mono[i] = rr ? 0.5 * (l[i] + rr[i]) : l[i];
+        const asked = String((this.heardFrom && this.heardFrom.tag) || '').split(' · ')[0].replace(/\s*\d+%$/, '');
+        this.hub.local.call('soundsLike', { samples: mono, sampleRate: r.sampleRate, asked }).then((heard) => {
+            this._hearing = false;
+            if (this.session === s && heard) this.host.deck.setHeard(heard);
+        }, () => {
+            this._hearing = false;
+            this._cannotHear = true;
+        });
     }
 
     _onEvent(evt) {

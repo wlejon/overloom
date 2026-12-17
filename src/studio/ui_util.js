@@ -40,7 +40,15 @@ function html(str) {
     return t.firstElementChild;
 }
 
+/** 1st, 2nd, 3rd, 11th, 22nd. */
+function ordinal(n) {
+    const teen = n % 100 >= 11 && n % 100 <= 13;
+    const suffix = teen ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th');
+    return `${n}${suffix}`;
+}
+
 module.exports = {
+    ordinal,
     escapeHtml,
     formatDuration,
     formatClock,

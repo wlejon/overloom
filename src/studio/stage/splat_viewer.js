@@ -9,8 +9,9 @@ const { splatBounds } = require('../../ir/splat_cloud.js');
 const AUTO_SPIN_RAD_PER_SEC = 0.35;
 
 class SplatViewer {
-    constructor(canvas) {
+    constructor(canvas, callbacks = {}) {
         this.canvas = canvas;
+        this.callbacks = callbacks;
         this.scene = null;
         this.node = null;
         this.cloud = null;
@@ -137,18 +138,27 @@ class SplatViewer {
         }
     }
 
+    _setAutoSpin(on) {
+        const next = Boolean(on);
+        if (this.autoSpin === next) return;
+        this.autoSpin = next;
+        if (this.callbacks && typeof this.callbacks.onAutoSpinChange === 'function') {
+            this.callbacks.onAutoSpinChange(next);
+        }
+    }
+
     _bindInput() {
         const c = this.canvas;
         c.addEventListener('contextmenu', (e) => e.preventDefault());
         c.addEventListener('mousedown', (e) => {
-            this.autoSpin = false;
+            this._setAutoSpin(false);
             this.drag = {
                 x: e.clientX,
                 y: e.clientY,
                 pan: e.button === 2 || e.shiftKey,
             };
         });
-        window.addEventListener('mousemove', (e) => {
+        this._onMouseMove = (e) => {
             if (!this.drag) return;
             const dx = e.clientX - this.drag.x;
             const dy = e.clientY - this.drag.y;
@@ -161,11 +171,13 @@ class SplatViewer {
                 this.pitch = Math.max(-1.45, Math.min(1.45, this.pitch + dy * 0.008));
             }
             this._applyCamera();
-        });
-        window.addEventListener('mouseup', () => { this.drag = null; });
+        };
+        this._onMouseUp = () => { this.drag = null; };
+        window.addEventListener('mousemove', this._onMouseMove);
+        window.addEventListener('mouseup', this._onMouseUp);
         c.addEventListener('wheel', (e) => {
             e.preventDefault();
-            this.autoSpin = false;
+            this._setAutoSpin(false);
             const factor = e.deltaY > 0 ? 1.12 : 1 / 1.12;
             const r = this.bounds ? this.bounds.radius : 1;
             this.distance = Math.max(r * 0.2, Math.min(r * 30, this.distance * factor));
@@ -173,12 +185,14 @@ class SplatViewer {
         }, { passive: false });
         c.addEventListener('dblclick', () => {
             this.frame();
-            this.autoSpin = true;
+            this._setAutoSpin(true);
         });
     }
 
     destroy() {
         this._stopTicking();
+        if (this._onMouseMove) window.removeEventListener('mousemove', this._onMouseMove);
+        if (this._onMouseUp) window.removeEventListener('mouseup', this._onMouseUp);
         this.clear();
     }
 }

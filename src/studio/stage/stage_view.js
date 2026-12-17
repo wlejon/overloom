@@ -93,7 +93,7 @@ class StageView {
         this.sceneCanvas = q('#scene-canvas');
         this.sceneInset = q('#scene-inset');
         this.sceneInsetCanvas = q('#scene-inset-canvas');
-        this.splat = new SplatViewer(this.sceneCanvas);
+        this.splat = new SplatViewer(this.sceneCanvas, { onAutoSpinChange: () => this._renderToolbar() });
         this.audioView = q('#audio-view');
         this.audioDeck = new AudioDeck(this.audioView);
         this.emptyEl = q('#empty-state');
@@ -124,7 +124,8 @@ class StageView {
         if (typeof ResizeObserver === 'function') {
             new ResizeObserver(() => this._onResize()).observe(this.area);
         }
-        window.addEventListener('resize', () => this._onResize());
+        this._onWindowResize = () => this._onResize();
+        window.addEventListener('resize', this._onWindowResize);
     }
 
     _cb(name, ...args) {
@@ -263,16 +264,18 @@ class StageView {
             this.panning = { x: e.clientX, y: e.clientY, px: this.panX, py: this.panY };
             this.imageView.classList.add('panning');
         });
-        window.addEventListener('mousemove', (e) => {
+        this._onPanMove = (e) => {
             if (!this.panning) return;
             this.panX = this.panning.px + (e.clientX - this.panning.x);
             this.panY = this.panning.py + (e.clientY - this.panning.y);
             this._layoutImage();
-        });
-        window.addEventListener('mouseup', () => {
+        };
+        this._onPanUp = () => {
             this.panning = null;
             this.imageView.classList.remove('panning');
-        });
+        };
+        window.addEventListener('mousemove', this._onPanMove);
+        window.addEventListener('mouseup', this._onPanUp);
         this.imageView.addEventListener('dblclick', (e) => {
             if (this.tools.capturing()) return;
             if (this.zoom === 'fit') this.setZoom(1, { x: e.clientX, y: e.clientY });
@@ -396,6 +399,9 @@ class StageView {
     }
 
     destroy() {
+        if (this._onWindowResize) window.removeEventListener('resize', this._onWindowResize);
+        if (this._onPanMove) window.removeEventListener('mousemove', this._onPanMove);
+        if (this._onPanUp) window.removeEventListener('mouseup', this._onPanUp);
         this.audioDeck.hide();
         this.viewport.destroy();
         this.splat.destroy();

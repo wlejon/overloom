@@ -8,6 +8,7 @@ const os = require('os');
 const path = require('path');
 const { savePngWithProvenance } = require('../ir/adapters/png_provenance.js');
 const { saveWavFile } = require('../ir/adapters/wav_export.js');
+const { writeSplatCloudPly } = require('../ir/splat_cloud.js');
 
 function exportsDir() {
     const base = (typeof bro !== 'undefined' && bro.app && bro.app.dataDir)
@@ -67,7 +68,9 @@ async function exportOutput(output, ctx) {
     if (output.kind === 'scene3d') {
         const p = await askSavePath('PLY Gaussian splat|ply', suggestName(ctx.promptText, 'ply'));
         if (!p) return null;
-        if (!ctx.savePly || !ctx.savePly(p)) throw new Error('Could not write the 3D model');
+        const wrote = (ctx.savePly && ctx.savePly(p)) ||
+            (output.scene && output.scene.cloud && writeSplatCloudPly(p, output.scene.cloud));
+        if (!wrote) throw new Error('Could not write the 3D model');
         return { path: p, reveal: revealable(p) };
     }
     return null;

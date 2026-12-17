@@ -15,6 +15,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createStarterFlow } = require('../src/models/registry.js');
+const { writeSplatCloudPly } = require('../src/ir/splat_cloud.js');
 
 function arg(name, fallback) {
     const a = typeof scriptArgs !== 'undefined' ? scriptArgs : [];
@@ -26,7 +27,8 @@ const token = arg('--token', '');
 const outDir = arg('--out', path.join(os.tmpdir(), 'overloom-ui-screenshots'));
 fs.mkdirSync(outDir, { recursive: true });
 
-function shot(name) {
+function shot(name, { keepToasts = false } = {}) {
+    if (!keepToasts && window.__overloom && window.__overloom.toasts) window.__overloom.toasts.clear();
     flush();
     sleep(60);
     flush();
@@ -118,6 +120,37 @@ app._selectTake(app.graph.takes[0].id);
 assert((app.runs.runCount || 0) === runsBefore, 'selecting a kept take does not run again');
 shot('10_two_takes');
 
+// Look sliders work live on a restored Take AND local GPU/CPU grade readback works offline.
+const takeGradeNode = app.graph.getNode('grade_1');
+app.editParam(takeGradeNode, 'exposure', 1.25, { live: true });
+assert(app.session.lookDirty === true, 'Look edit on restored Take marks lookDirty');
+const liveG = app._liveGradeFor(app.session.shown);
+assert(liveG !== null, '_liveGradeFor resolves on a restored Take');
+const gradedOut = app.stageView.viewport.renderGradedRgba(liveG.source, liveG.liveGrade);
+assert(gradedOut && gradedOut.rgba && gradedOut.width === app.session.shown.output.image.width,
+    'renderGradedRgba grades locally without re-running Flow');
+assert((app.runs.runCount || 0) === runsBefore, 'Look edit + readback on restored Take triggers zero Flow runs');
+
+// Universal binary .ply fallback works without a 3D scene node.
+{
+    const plyPath = path.join(os.tmpdir(), `overloom-ply-test-${Date.now()}.ply`);
+    const miniCloud = {
+        count: 2,
+        shDegree: 0,
+        positions: new Float32Array([0, 0, 0, 1, 2, 3]),
+        scales: new Float32Array([0.1, 0.1, 0.1, 0.2, 0.2, 0.2]),
+        rotations: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1]),
+        opacities: new Float32Array([0.8, 0.5]),
+        sh: new Float32Array([0.5, 0.2, 0.1, 0.1, 0.4, 0.9]),
+    };
+    assert(writeSplatCloudPly(plyPath, miniCloud) === true, 'writeSplatCloudPly wrote binary PLY');
+    const rawPly = fs.readFileSync(plyPath);
+    const hdrText = new TextDecoder().decode(rawPly.subarray(0, 400));
+    assert(hdrText.includes('format binary_little_endian 1.0') && hdrText.includes('element vertex 2'),
+        'PLY header valid');
+    fs.unlinkSync(plyPath);
+}
+
 // Project save and reopen.
 const projPath = path.join(os.tmpdir(), `overloom-ui-test-${Date.now()}.overloom.json`);
 assert(app.saveProject(projPath) === projPath, 'project saves');
@@ -135,7 +168,11 @@ if (serverUrl) {
     app.connections.connect(serverUrl, token);
     assert(waitUntil(() => app.connections.summary().status === 'connected', 30000), `connected to ${serverUrl}`);
     assert(app.connections.list().length === 1, 'the server is remembered');
+    const pillText = document.getElementById('status-text').textContent || '';
+    assert(!pillText.includes('(RADV'), `status pill trims driver suffix (got: ${pillText})`);
     app.openCompute();
+    const catText = document.getElementById('models-catalog-list').textContent || '';
+    assert(!catText.includes('lcm-dreamshaper'), 'Servers & Models hides sd15-legacy checkpoints');
     shot('19_servers_connected');
     app._closeTopOverlay();
 
@@ -147,6 +184,15 @@ if (serverUrl) {
     assert(waitUntil(() => !app.runs.running && app.session.shown && app.session.shown.output.kind === 'image', 180000),
         'server image arrives');
     shot('21_server_image');
+
+    // Capture Split Flow on the live Create Image run (clean Stage + 2-node Flow + live .bk shader)
+    app.selectedNodeId = 'grade_1';
+    app.setLens('split');
+    app.flowView.fitToView();
+    app.inspector.render();
+    shot('26_server_split_flow');
+    app.setLens('stage');
+
     app.editParam(app.graph.getNode('grade_1'), 'exposure', 1.0, { live: true });
     shot('22_server_image_look');
 

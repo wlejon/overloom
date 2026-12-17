@@ -220,7 +220,7 @@ class ComputeDrawer {
         const catalog = this.hub.catalogs.get(targetNodeId) || [];
         const el = this.backdrop.querySelector('#models-catalog-list');
         el.innerHTML = '';
-        const shown = catalog.filter((m) => m && (m.installed || (this.showMissing && m.provisionable)));
+        const shown = catalog.filter((m) => m && m.family !== 'sd15-legacy' && (m.installed || (this.showMissing && m.provisionable)));
         if (shown.length === 0) {
             el.innerHTML = `<div class="control-hint">${catalog.length ? 'No models installed here yet.' : 'This machine reported no models.'}</div>`;
             return;

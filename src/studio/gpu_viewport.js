@@ -124,6 +124,75 @@ class GpuViewport {
         return null;
     }
 
+    /**
+     * Renders `imageOrVal` through `liveGrade` on the local GPU (or CPU fallback) and returns
+     * `{ rgba: Uint8Array, width, height }` without any remote round-trip.
+     */
+    renderGradedRgba(imageOrVal, liveGrade) {
+        const p = imageOrVal && imageOrVal.__overloomValue ? imageOrVal.payload : imageOrVal;
+        if (!p) return null;
+        const w = (imageOrVal && imageOrVal.width) || p.width || 0;
+        const h = (imageOrVal && imageOrVal.height) || p.height || 0;
+        if (w <= 0 || h <= 0) return null;
+
+        const hasTensor = Boolean(p.tensor && !p.tensor.disposed);
+        const hasRgba = p.rgba instanceof Uint8Array;
+        const exposure = Number((liveGrade && liveGrade.exposure) || 0);
+        const contrast = Number(liveGrade && liveGrade.contrast != null ? liveGrade.contrast : 1);
+        const saturation = Number(liveGrade && liveGrade.saturation != null ? liveGrade.saturation : 1);
+        const gamma = Math.max(0.1, Number(liveGrade && liveGrade.gamma != null ? liveGrade.gamma : 1));
+        const vignette = Number((liveGrade && liveGrade.vignette) || 0);
+
+        if (this.kernelCtx && liveGrade && liveGrade.bkSource && (hasTensor || hasRgba)) {
+            try {
+                const kern = this.ensureGradeKernel(liveGrade.bkSource);
+                const out = this._buffer('grade', w * h * 16);
+                const src = hasTensor ? bro.kernel.fromTensor(p.tensor) : this._rgbaSource(p.rgba, w, h);
+                kern.dispatch([w, h], src, out, exposure, contrast, saturation, gamma, vignette, w, h);
+                const floats = out.read(new Float32Array(w * h * 4));
+                const rgba = new Uint8Array(w * h * 4);
+                for (let i = 0; i < floats.length; i++) {
+                    const v = floats[i];
+                    rgba[i] = v <= 0 ? 0 : (v >= 1 ? 255 : Math.round(v * 255));
+                }
+                return { rgba, width: w, height: h };
+            } catch (_) {
+                // Fall through to CPU grade below.
+            }
+        }
+
+        if (!hasRgba) return null;
+        const rgba = new Uint8Array(w * h * 4);
+        const expMul = Math.pow(2, exposure);
+        const invGamma = 1 / gamma;
+        for (let y = 0; y < h; y++) {
+            const ny = (y / h) * 2 - 1;
+            for (let x = 0; x < w; x++) {
+                const nx = (x / w) * 2 - 1;
+                const vMul = Math.max(0.15, 1 - vignette * (nx * nx + ny * ny) * 0.45);
+                const i = (y * w + x) * 4;
+                let r = (p.rgba[i] / 255) * expMul;
+                let g = (p.rgba[i + 1] / 255) * expMul;
+                let b = (p.rgba[i + 2] / 255) * expMul;
+                r = (r - 0.5) * contrast + 0.5;
+                g = (g - 0.5) * contrast + 0.5;
+                b = (b - 0.5) * contrast + 0.5;
+                const luma = r * 0.2126 + g * 0.7152 + b * 0.0722;
+                r = (luma + (r - luma) * saturation) * vMul;
+                g = (luma + (g - luma) * saturation) * vMul;
+                b = (luma + (b - luma) * saturation) * vMul;
+                r = Math.pow(Math.max(0, Math.min(1, r)), invGamma);
+                g = Math.pow(Math.max(0, Math.min(1, g)), invGamma);
+                b = Math.pow(Math.max(0, Math.min(1, b)), invGamma);
+                rgba[i] = Math.round(r * 255);
+                rgba[i + 1] = Math.round(g * 255);
+                rgba[i + 2] = Math.round(b * 255);
+                rgba[i + 3] = p.rgba[i + 3];
+            }
+        }
+        return { rgba, width: w, height: h };
+    }
+
     destroy() {
         for (const k of Object.keys(this.bufs)) {
             const b = this.bufs[k].buf;

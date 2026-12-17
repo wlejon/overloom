@@ -37,6 +37,10 @@ class Toasts {
         setTimeout(() => el.remove(), ms);
         return el;
     }
+
+    clear() {
+        this.root.innerHTML = '';
+    }
 }
 
 module.exports = { Toasts };

@@ -398,13 +398,23 @@ class OverloomApp {
     _scheduleLiveRefresh(node) {
         const bp = this.hub.blueprints.get(node.blueprint);
         if (!bp || bp.kind === 'model') return;
-        if (!this.session.shown || this.session.shown.source !== 'live') return;
-        this.session.lookDirty = true;
+        const shown = this.session.shown;
+        if (!shown) return;
+        if (node.blueprint === 'image.gpu_grade') {
+            if (!shown.output || shown.output.kind !== 'image') return;
+            this.session.lookDirty = true;
+            if (this.debounceTimer) clearTimeout(this.debounceTimer);
+            this.debounceTimer = setTimeout(() => {
+                this.debounceTimer = null;
+                this._presentShown();
+            }, 30);
+            return;
+        }
+        if (shown.source !== 'live') return;
         if (this.debounceTimer) clearTimeout(this.debounceTimer);
         this.debounceTimer = setTimeout(() => {
             this.debounceTimer = null;
-            if (node.blueprint === 'image.gpu_grade') this._presentShown();
-            else this.runFlow({ recordTake: false, quiet: true });
+            this.runFlow({ recordTake: false, quiet: true });
         }, 30);
     }
 
@@ -524,6 +534,32 @@ class OverloomApp {
         }
     }
 
+    /** Resolves the live GPU grade source + params for both live outputs and restored Takes. */
+    _liveGradeFor(shown) {
+        if (!shown || !shown.output || shown.output.kind !== 'image') return null;
+        const s = this.session;
+        const graph = this.graph;
+        const pid = graph.stage.primaryNodeId;
+        const node = pid ? graph.getNode(pid) : null;
+        if (!node || node.blueprint !== 'image.gpu_grade') return null;
+        const bp = this.hub.blueprints.get(node.blueprint);
+        const bkSource = node.inlineSource || (bp && bp.defaultInlineSource) || null;
+        if (!bkSource) return null;
+
+        let base = null;
+        if (shown.source === 'live') {
+            const before = pid ? upstreamImage(graph, s.lastResults, pid) : null;
+            const beforeUsable = before && before.payload &&
+                ((before.payload.tensor && !before.payload.tensor.disposed) || before.payload.rgba instanceof Uint8Array);
+            if (beforeUsable) base = before;
+        }
+        if (!base && shown.output.before && shown.output.before.rgba instanceof Uint8Array) {
+            base = shown.output.before;
+        }
+        if (!base) return null;
+        return { source: base, liveGrade: Object.assign({ bkSource }, node.params) };
+    }
+
     /** Shows the session's current output: live results (GPU, live Look) or a stored Take. */
     _presentShown() {
         const s = this.session;
@@ -544,20 +580,13 @@ class OverloomApp {
         }
         let source = out.image;
         let liveGrade = null;
-        if (shown.source === 'live') {
-            const graph = this.graph;
-            const pid = graph.stage.primaryNodeId;
-            const mv = primaryValue(graph, s.lastResults);
-            const node = pid ? graph.getNode(pid) : null;
-            const before = pid ? upstreamImage(graph, s.lastResults, pid) : null;
-            const beforeUsable = before && before.payload &&
-                ((before.payload.tensor && !before.payload.tensor.disposed) || before.payload.rgba instanceof Uint8Array);
-            if (node && node.blueprint === 'image.gpu_grade' && node.inlineSource && beforeUsable) {
-                source = before;
-                liveGrade = Object.assign({ bkSource: node.inlineSource }, node.params);
-            } else if (mv) {
-                source = mv;
-            }
+        const graded = this._liveGradeFor(shown);
+        if (graded) {
+            source = graded.source;
+            liveGrade = graded.liveGrade;
+        } else if (shown.source === 'live') {
+            const mv = primaryValue(this.graph, s.lastResults);
+            if (mv) source = mv;
         }
         this.stageView.presentImage(source, {
             liveGrade,
@@ -570,6 +599,7 @@ class OverloomApp {
         if (this.runs.running) { this.toast('Wait for the run to finish, or cancel it first'); return; }
         if (!this.graph.restoreTake(takeId)) return;
         const out = this.session.outputs.get(takeId);
+        this.session.lookDirty = false;
         this.stageView.renderTakes(this.graph, this.session.outputs);
         this._bindPromptDock();
         this.inspector.render();
@@ -607,13 +637,24 @@ class OverloomApp {
         const s = this.session;
         if (!s.shown) { this.toast('Nothing to export yet. Run first.'); return null; }
         try {
-            // A Look slider moved after the run: render the final pixels before saving them.
-            if (s.shown.source === 'live' && s.lookDirty && s.shown.output.kind === 'image') {
-                await this.runFlow({ recordTake: false, quiet: true });
+            // A Look slider moved after the run or on a restored Take: grade locally on GPU/CPU
+            // so export never needs a remote round-trip.
+            let exportVal = s.shown.output;
+            if (s.lookDirty && exportVal.kind === 'image') {
+                const graded = this._liveGradeFor(s.shown);
+                const rendered = graded ? this.stageView.viewport.renderGradedRgba(graded.source, graded.liveGrade) : null;
+                if (rendered) {
+                    exportVal = Object.assign({}, exportVal, { image: rendered });
+                    s.shown.output.image = rendered;
+                    s.lookDirty = false;
+                } else if (s.shown.source === 'live') {
+                    await this.runFlow({ recordTake: false, quiet: true });
+                    exportVal = this.session.shown.output;
+                }
             }
             const promptItem = this.graph.promoted.find((p) => p.role === 'prompt');
             const promptNode = promptItem ? this.graph.getNode(promptItem.nodeId) : null;
-            const res = await exportOutput(this.session.shown.output, {
+            const res = await exportOutput(exportVal, {
                 graph: this.graph,
                 promptText: promptNode ? promptNode.params[promptItem.key] : '',
                 metrics: s.lastMetrics,
@@ -660,7 +701,7 @@ class OverloomApp {
         }
         if (sum.connected.length > 0) {
             const node = sum.connected[0].node;
-            const gpu = node && node.devices && node.devices[0] ? node.devices[0].name : '';
+            const gpu = shortGpuName(node && node.devices && node.devices[0] ? node.devices[0].name : '');
             const more = sum.connected.length > 1 ? ` +${sum.connected.length - 1}` : '';
             set('ok', `<b>${escapeHtml(node ? node.label : hostOf(sum.connected[0].url))}</b>${gpu ? ` · ${escapeHtml(gpu)}` : ''}${more}`);
             return;
@@ -676,7 +717,7 @@ class OverloomApp {
             return;
         }
         const local = this.hub.router.listNodes().find((n) => n.id === 'local');
-        const gpu = local && local.devices && local.devices[0] ? local.devices[0].name : '';
+        const gpu = shortGpuName(local && local.devices && local.devices[0] ? local.devices[0].name : '');
         const hasModels = this.collectInstalledModels().some((m) => m.nodeId === 'local');
         set(hasModels ? 'ok' : '', hasModels
             ? `<b>This machine</b>${gpu ? ` · ${escapeHtml(gpu)}` : ''}`
@@ -686,6 +727,14 @@ class OverloomApp {
     toast(msg, opts = {}) {
         return this.toasts.show(msg, opts);
     }
+}
+
+function shortGpuName(name) {
+    return String(name || '')
+        .replace(/\s*\([^)]*\)\s*/g, ' ')
+        .replace(/\s+Graphics$/i, '')
+        .replace(/\s+/g, ' ')
+        .trim();
 }
 
 function hostOf(url) {

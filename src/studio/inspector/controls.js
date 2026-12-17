@@ -230,7 +230,9 @@ function sliderControl(wrap, node, pDesc, label, hint, val, ctx) {
 
 function selectControl(wrap, node, pDesc, label, hint, val, ctx) {
     const options = pDesc.options || [];
-    const nameOf = (o) => (pDesc.optionLabels && pDesc.optionLabels[o]) || (pDesc.key === 'resolution' ? resolutionLabel(o) : String(o));
+    // Plain words read as words (steady -> Steady); ids such as dpmpp_2m stay as they are.
+    const word = (s) => (/^[a-z][a-z -]*$/.test(s) ? s.charAt(0).toUpperCase() + s.slice(1) : s);
+    const nameOf = (o) => (pDesc.optionLabels && pDesc.optionLabels[o]) || (pDesc.key === 'resolution' ? resolutionLabel(o) : word(String(o)));
     const shortEnough = options.length <= 4 && options.every((o) => nameOf(o).length <= 16);
     if (shortEnough) {
         wrap.innerHTML = `${labelRow(label)}<div class="seg"></div>${hintHtml(hint)}`;

@@ -200,6 +200,8 @@ const YUE2_ENDLESS_BLUEPRINT = {
             hint: 'Steady: 10 s parts. Quick: 5 s parts that turn mid-part, for a pad dragged as it plays. Taken when it starts.' },
         { key: 'seed', label: 'Seed', type: 'number', min: 1, max: 1000000, step: 1, default: 1, hint: 'Taken when it starts.' },
         { key: 'voice', label: 'Voice', type: 'select', options: ['none', 'auto', ...VOCALISE_STYLES], default: 'none',
+            optionLabels: { none: 'None (instrumental)', auto: 'Auto (suits the style)', ethereal: 'Ethereal (ooh, ah)',
+                humming: 'Humming (mm, hmm)', rhythmic: 'Rhythmic scat (da, ba, la)', choir: 'Choir', hybrid: 'Hybrid (a hook on the chorus)' },
             hint: 'A wordless voice sung as an instrument: syllables, no words. Auto picks one to suit the style.' },
         { key: 'score', label: 'Score (ABC)', type: 'textarea', default: '',
             hint: 'An ABC score to lock to: its Q: is the tempo, and style changes bridge on its beat. Empty: free tempo.' },

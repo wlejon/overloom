@@ -12,7 +12,8 @@
 //       changed for them.
 //   handle.close()
 //
-// ctx: { node, params, gpu: bro.kernel or null }. A source (the microphone, what the
+// ctx: { node, params, gpu: bro.kernel or null, modelPath(id): the folder of an installed
+// model on this machine, or null }. A source (the microphone, what the
 // machine plays, a camera, the screen) takes what arrived since the last tick. Audio
 // is { samples: Float32Array, sampleRate } a tick; a picture is an image value whose
 // payload holds an RGBA8 KernelBuffer (gpu) on the GPU, one u32 a pixel, so a frame
@@ -33,6 +34,7 @@ class StreamRunner {
      *   valueOf(graph, node, port) -> Promise<value|null>   a cached step's value on node's port
      *   onTick(results, stats)   after each tick: Map nodeId -> { port: value } (this tick's or last)
      *   onError(err, nodeId)     a step failed; streaming has stopped
+     *   modelPath(id)            optional: an installed model's folder on this machine
      * }
      */
     constructor(host) {
@@ -73,7 +75,8 @@ class StreamRunner {
             const node = graph.getNode(id);
             const bp = reg.get(node.blueprint);
             try {
-                this.handles.set(id, await bp.open({ node, params: node.params || {}, gpu }));
+                const modelPath = (mid) => (this.host.modelPath ? this.host.modelPath(mid) : null);
+                this.handles.set(id, await bp.open({ node, params: node.params || {}, gpu, modelPath }));
             } catch (err) {
                 await this.stop();
                 this.host.onError(err, id);

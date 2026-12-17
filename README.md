@@ -125,7 +125,7 @@ Some steps pass a **vector** rather than media: a point in a model's own space, 
 - For example, a cast reading a script: the Script's lines go to the speech step's text, its speakers go to Pick (from a Collect of Designed Voices) and on to the speech step's Voice, and the speech goes to Join Audio.
 
 **Live steps** work on sound and pictures as they arrive. A flow with one streams when you press **Run**, until **Stop**, and the Stage shows the step chosen for it, live, with its frame rate and how long a tick takes:
-- **Microphone**; **Computer Audio**: what the computer plays, all of it, one app (the apps playing sound now are listed), or everything but one app; **Camera**; **Screen**: a display, sized for the flow.
+- **Microphone**; **Computer Audio**: what the computer plays, all of it, one app (the apps playing sound now are listed), or everything but one app; **Camera**; **Screen**: a display, sized for the flow; **App Window**: one app's window, even with others over it (chosen from the windows open now; it keeps its window by the app when the title changes).
 - **Live Sound Effect** (gain, tone, echo) and **Speakers** for sound; **Live Look** (exposure, contrast, saturation, and edges, posterize, invert or heat) for pictures.
 - A picture stays on the GPU from capture to the Stage.
 - A live step's settings apply on its next tick. Steps that are not live, wired into live ones, are made again when edited. Rewiring restarts the stream.

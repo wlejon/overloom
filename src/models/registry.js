@@ -52,7 +52,7 @@ const { YUE2_ENDLESS_BLUEPRINT, MUSIC_TAGS_BLUEPRINT } = require('./blueprints/l
 const { YUE2_SONGS_BLUEPRINT } = require('./blueprints/song_radio.js');
 const { SCRIPT_BLUEPRINT, COLLECT_BLUEPRINT, PICK_BLUEPRINT, JOIN_AUDIO_BLUEPRINT } = require('./blueprints/lists.js');
 const { MIC_BLUEPRINT, COMPUTER_AUDIO_BLUEPRINT, AUDIO_FX_LIVE_BLUEPRINT, SPEAKERS_BLUEPRINT } = require('./blueprints/live_audio.js');
-const { CAMERA_BLUEPRINT, SCREEN_BLUEPRINT, LIVE_LOOK_BLUEPRINT } = require('./blueprints/live_video.js');
+const { CAMERA_BLUEPRINT, SCREEN_BLUEPRINT, WINDOW_BLUEPRINT, LIVE_LOOK_BLUEPRINT } = require('./blueprints/live_video.js');
 
 class BlueprintRegistry {
     constructor() {
@@ -150,6 +150,7 @@ function createDefaultRegistry() {
        .register(SPEAKERS_BLUEPRINT)
        .register(CAMERA_BLUEPRINT)
        .register(SCREEN_BLUEPRINT)
+       .register(WINDOW_BLUEPRINT)
        .register(LIVE_LOOK_BLUEPRINT);
     return reg;
 }

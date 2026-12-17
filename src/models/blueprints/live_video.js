@@ -1,4 +1,4 @@
-// Overloom Blueprints — live pictures: a camera and the screen as streams of frames, and
+// Overloom Blueprints — live pictures: a camera, the screen and an app's window as streams of frames, and
 // a look that works on each frame on the GPU. A frame is an image value whose payload
 // holds `gpu`, an RGBA8 KernelBuffer (one u32 a pixel, r | g << 8 | b << 16 | a << 24),
 // so from the upload a source makes to the Stage's present, it stays on the GPU.
@@ -146,6 +146,76 @@ const SCREEN_BLUEPRINT = {
     },
 };
 
+// A window named in a flow: "app · title". Titles change (a browser's follows its tab), so
+// a name finds its window by the whole name, else by the app alone.
+function windowName(w) { return `${w.app || 'window'} · ${w.title}`; }
+function findWindow(name) {
+    const list = (bro.window.captureWindows() || []).filter((w) => !w.minimized);
+    const exact = list.find((w) => windowName(w) === name);
+    if (exact) return exact;
+    const app = String(name).split(' · ')[0];
+    return list.find((w) => w.app === app) || null;
+}
+
+const WINDOW_BLUEPRINT = {
+    id: 'live.window',
+    version: '1',
+    title: 'App Window',
+    category: 'Live',
+    kind: 'stream',
+    modality: 'image',
+    description: 'One app\'s window, live: its own picture, even with other windows over it.',
+    inputs: [],
+    outputs: [{ name: 'image', label: 'Picture', modality: 'image', stream: true }],
+    params: [
+        {
+            key: 'window', label: 'Window', type: 'select', default: '', options: [''],
+            liveOptions: () => {
+                try { return bro.window.captureWindows().filter((w) => !w.minimized).map(windowName); } catch (_) { return []; }
+            },
+            hint: 'The windows open now; a window keeps its place in the flow by its app when its title changes.',
+        },
+        { key: 'size', label: 'Size', type: 'select', options: SIZES, default: '1280', hint: 'The longest side the flow works at.' },
+    ],
+    open({ params, gpu }) {
+        needGpu(gpu, 'App Window');
+        if (typeof bro === 'undefined' || !bro.window || typeof bro.window.captureWindows !== 'function') {
+            throw new Error('This machine cannot capture other apps\' windows.');
+        }
+        const name = String(params.window || '');
+        if (!name) throw new Error('Choose a window in App Window\'s settings.');
+        let win = findWindow(name);
+        if (!win) throw new Error(`No window '${name}' is open.`);
+        const up = new FrameUploader(gpu);
+        let inFlight = false, pending = null, failed = null, closed = false, misses = 0;
+        const grab = () => {
+            if (inFlight || closed) return;
+            inFlight = true;
+            bro.window.captureScreen({ window: win.id, pixels: true }).then(
+                (r) => { inFlight = false; pending = r; misses = 0; },
+                (e) => {
+                    inFlight = false;
+                    // Closed or minimized: look for it again by name before giving up.
+                    const again = findWindow(name);
+                    if (again && again.id !== win.id) { win = again; return; }
+                    if (++misses > 30) failed = e;
+                });
+        };
+        grab();
+        return {
+            tick({ params: p }) {
+                if (failed) throw failed;
+                grab();
+                if (!pending || !pending.pixels) return null;
+                const r = pending;
+                pending = null;
+                return { image: up.frame(r.pixels, r.width, r.height, Number(p.size || 1280)) };
+            },
+            close() { closed = true; },
+        };
+    },
+};
+
 const LOOK_BK = `@kernel @grid(2)
 fn k_look(g: grid<2>, src: read_store<u32, 2>, dst: write_store<u32, 2>, exposure: f32, contrast: f32, saturation: f32, mode: f32, w: f32, h: f32) {
     let x = g.x();
@@ -233,4 +303,4 @@ const LIVE_LOOK_BLUEPRINT = {
     },
 };
 
-module.exports = { CAMERA_BLUEPRINT, SCREEN_BLUEPRINT, LIVE_LOOK_BLUEPRINT, FrameUploader, frameValue };
+module.exports = { CAMERA_BLUEPRINT, SCREEN_BLUEPRINT, WINDOW_BLUEPRINT, LIVE_LOOK_BLUEPRINT, FrameUploader, frameValue };

@@ -40,6 +40,10 @@ const streams = {
             valueOf: (graph, node, port) => this.upstreamValue(node, port),
             onTick: (latest, stats) => this._onStreamTick(latest, stats),
             onError: (err, nodeId) => this._onStreamError(err, nodeId),
+            modelPath: (id) => {
+                const m = (this.hub.catalogs.get('local') || []).find((x) => x && x.installed && x.id === id);
+                return m && m.path ? m.path : null;
+            },
         });
         return this.streamRunner;
     },

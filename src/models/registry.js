@@ -46,6 +46,7 @@ const {
     VECTOR_COSINE_BLUEPRINT,
     IMAGE_METER_BLUEPRINT,
 } = require('./blueprints/meters.js');
+const { MINT_BLUEPRINT, SAVED_BLUEPRINT } = require('./blueprints/mint.js');
 const { YUE2_ENDLESS_BLUEPRINT, MUSIC_TAGS_BLUEPRINT } = require('./blueprints/live_music.js');
 
 class BlueprintRegistry {
@@ -123,7 +124,9 @@ function createDefaultRegistry() {
        .register(VOICE_MATCH_BLUEPRINT)
        .register(CLAP_BLUEPRINT)
        .register(VECTOR_COSINE_BLUEPRINT)
-       .register(IMAGE_METER_BLUEPRINT);
+       .register(IMAGE_METER_BLUEPRINT)
+       .register(MINT_BLUEPRINT)
+       .register(SAVED_BLUEPRINT);
     return reg;
 }
 
@@ -312,6 +315,47 @@ function createStarterFlow(template = 'create-image', preferredModel = null) {
             { nodeId: va.id, key: 'controls', label: 'Voice A' },
             { nodeId: vb.id, key: 'controls', label: 'Voice B' },
             { nodeId: tts.id, key: 'model', label: 'Voice model', advanced: true },
+            { nodeId: tts.id, key: 'seed', label: 'Seed', advanced: true },
+        ];
+        return g;
+    }
+
+    if (template === 'voice-direction') {
+        // Mint, sweep, meter: a direction from two examples, carried to another speaker,
+        // swept by how much, measured by how it sounds and whether the speaker stays.
+        const model = preferredModel || '0.6B-Base';
+        const g = new FlowGraph({ name: 'Voice Direction (Qwen3-TTS)' });
+        const from = g.addNode({ id: 'from_1', blueprint: 'vector.voice', title: 'Example: as is', x: 40, y: 40, params: { model, controls: { voice: [-1.5, 0.8] } } });
+        const to = g.addNode({ id: 'to_1', blueprint: 'vector.voice', title: 'Example: changed', x: 40, y: 200, params: { model, controls: { voice: [-1.5, 0.8], 'emotion:HAP': 3 } } });
+        const mint = g.addNode({ id: 'mint_1', blueprint: 'vector.mint', title: 'Mint the change', x: 290, y: 120, params: { mode: 'raw', name: '' } });
+        const target = g.addNode({ id: 'target_1', blueprint: 'vector.voice', title: 'Another speaker', x: 290, y: 320, params: { model, controls: { voice: [1.2, -0.6] } } });
+        const apply = g.addNode({ id: 'apply_1', blueprint: 'vector.sum', title: 'Apply it', x: 540, y: 200, params: { weightA: 1, weightB: 1 } });
+        const tts = g.addNode({
+            id: 'tts_1', blueprint: 'audio.qwen_tts', title: 'Speak', x: 780, y: 180,
+            params: { model, script: 'I just heard the news about the garden, and honestly, I did not expect it at all.', language: 'english', temperature: 0.3, seed: 7 },
+        });
+        const sounds = g.addNode({
+            id: 'clap_1', blueprint: 'meter.clap', title: 'Sounds changed', x: 1040, y: 80,
+            params: { prompt: 'a happy cheerful voice', against: 'a sad voice\na calm neutral voice\nan angry voice', report: 'share' },
+        });
+        const same = g.addNode({ id: 'same_1', blueprint: 'meter.voice_match', title: 'Still the speaker', x: 1040, y: 300, params: { model } });
+        g.addEdge({ fromNode: from.id, fromPort: 'voice', toNode: mint.id, toPort: 'a' });
+        g.addEdge({ fromNode: to.id, fromPort: 'voice', toNode: mint.id, toPort: 'b' });
+        g.addEdge({ fromNode: target.id, fromPort: 'voice', toNode: apply.id, toPort: 'a' });
+        g.addEdge({ fromNode: mint.id, fromPort: 'direction', toNode: apply.id, toPort: 'b' });
+        g.addEdge({ fromNode: apply.id, fromPort: 'vector', toNode: tts.id, toPort: 'voice' });
+        g.addEdge({ fromNode: tts.id, fromPort: 'audio', toNode: sounds.id, toPort: 'audio' });
+        g.addEdge({ fromNode: tts.id, fromPort: 'audio', toNode: same.id, toPort: 'audio' });
+        g.addEdge({ fromNode: target.id, fromPort: 'voice', toNode: same.id, toPort: 'voice' });
+        g.stage.primaryNodeId = tts.id;
+        g.promoted = [
+            { nodeId: tts.id, key: 'script', label: 'Script', role: 'prompt' },
+            { nodeId: apply.id, key: 'weightB', label: 'How much of the change', hint: 'Make variations over this to chart it.' },
+            { nodeId: to.id, key: 'controls', label: 'The change (example)' },
+            { nodeId: target.id, key: 'controls', label: 'Carried to' },
+            { nodeId: sounds.id, key: 'prompt', label: 'Measure: sounds like' },
+            { nodeId: mint.id, key: 'name', label: 'Keep the direction as', advanced: true },
+            { nodeId: from.id, key: 'controls', label: 'The example as is', advanced: true },
             { nodeId: tts.id, key: 'seed', label: 'Seed', advanced: true },
         ];
         return g;

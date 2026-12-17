@@ -355,8 +355,8 @@ class OverloomApp {
 
     _newSession(id) {
         const mod = id === 'voice-speech' ? 'audio' : ['endless-music', 'music-pad', 'music-map'].includes(id) ? 'music' : 'image';
-        // Voice Blend needs a Base checkpoint (its speaker encoder), so it keeps the one it names.
-        const best = id === 'edit-image' ? 'qwen-image-2.1' : id === 'voice-blend' ? null : this._pickBestModel(mod);
+        // Voice Blend and Voice Direction need a Base checkpoint (its speaker encoder), so it keeps the one it names.
+        const best = id === 'edit-image' ? 'qwen-image-2.1' : ['voice-blend', 'voice-direction'].includes(id) ? null : this._pickBestModel(mod);
         const graph = createStarterFlow(id, best);
         this._syncBestAvailableModels(graph);
         return {

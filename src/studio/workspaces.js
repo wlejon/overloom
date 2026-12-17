@@ -36,6 +36,13 @@ const WORKSPACES = [
         needs: [{ model: '0.6B-Base', label: 'Qwen3-TTS 0.6B Base (it has the speaker encoder)' }],
     },
     {
+        id: 'voice-direction',
+        title: 'Voice Direction',
+        icon: '➚',
+        description: 'Mint a change from two examples (calm to cheerful), carry it to another speaker, and chart how it sounds and whether the speaker stays as you turn it up.',
+        needs: [{ model: '0.6B-Base', label: 'Qwen3-TTS 0.6B Base (it has the speaker encoder)' }],
+    },
+    {
         id: 'endless-music',
         title: 'Endless Music',
         icon: '∞',

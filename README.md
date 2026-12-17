@@ -64,6 +64,7 @@ Click the workspace name at the top left (or press `W`) to choose what to make. 
 - **Endless Music**: music that never ends and goes where you steer it (YuE2, with its VAE beside it). **Play** starts it; type another style and press **Steer** (or `Ctrl+Enter`, or pause typing) and the Stage shows which part will be in the new style and when it is heard; the **Feel** sliders (energy, mood, acoustic to electronic, how full the band is, warmth, groove) change it as it plays. **Vary** starts a different piece. **Keep 30 s** (`K`) keeps what you just heard as a stereo take, also after Stop, to play again or export as WAV.
 - **Music Pad**: four styles on the corners of a pad on the Stage. Drag the puck between them while the music plays and it moves there within a few seconds (each style is YuE2's own embedding of its words, blended by where the puck is). Rename a corner in the inspector to change what it plays.
 - **Voice Blend**: two voices from the voice map, a blend between them, the blend spoken, and how alike the speech is to each voice. Make variations over **A ↔ B** to chart the voice moving from one to the other (Qwen3-TTS 0.6B Base, for its speaker encoder).
+- **Voice Direction**: mint a change from two examples of one voice (as is, and made cheerful), carry it to another speaker, and speak it. Make variations over **How much of the change** to chart how cheerful CLAP hears it and whether it still sounds like that speaker.
 - **Music Map**: about forty styles laid out by how YuE2 itself hears them, so neighbours sound alike. Put up to four spots down among them (click to add, drag to move, double-click to remove) and the music goes to the styles near the spots. The styles on the map are a list you can edit under Advanced.
 
 ![Create Image](docs/screenshots/create-image.png)
@@ -104,6 +105,7 @@ Some steps pass a **vector** rather than media: a point in a model's own space, 
 - **Map** blends the landmarks near its spots; **Style Atlas** makes landmarks from a list of styles, placed on the two directions YuE2's embeddings of them differ most along. Published to the Stage, the map is drawn large with each landmark's share.
 - **Music Tags** turns words into YuE2's tag embedding; wired into the endless music step's **Tags** input, it steers the music in place of the style text. Unwire it and the music goes back to the text.
 - Wiring or unwiring a step that feeds a playing live step steers it, as an edit does.
+- **Mint Direction** turns two examples into the direction from one to the other (B − A). It keeps the raw length, makes it length 1, or makes it as long as the examples. Add it to another vector with **Weighted Sum** to move that one the same way. Given a name, it is kept on the machine that ran it, in `<models>/.vectors/<name>.json`, and **Saved Vector** brings it back in any flow.
 
 **Meters** measure what another step made, so Variations can chart it:
 - **Voice Match**: how alike two voices are, as the cosine of their speaker x-vectors (1 is the same voice). It compares the speech with a clip of the voice or with a voice vector, and needs a Qwen3-TTS Base checkpoint.

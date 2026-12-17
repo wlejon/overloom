@@ -20,6 +20,7 @@ const { armQwenImage } = require('../src/models/families/qwen_image.js');
 const { qwenTtsOptions } = require('../src/models/families/qwen_tts.js');
 const { createDefaultRegistry } = require('../src/models/registry.js');
 const { imageStats } = require('../src/models/blueprints/meters.js');
+const { mintDirection, listVectors } = require('../src/models/blueprints/mint.js');
 const { rangeValues, measuresOf } = require('../src/fabric/sweep.js');
 const { createVector, createMediaValue, canConnectPorts } = require('../src/ir/types.js');
 const { encodeWav16 } = require('../src/ir/adapters/wav_export.js');
@@ -434,6 +435,27 @@ async function vectorNodes(store, root) {
     const ms = measuresOf({ m1: { measure: m(0.9) }, m2: { measure: m(0.4) }, c: { report: createMediaValue('data', { score: 0.7 }) } }, titles);
     eq(ms.map((x) => [x.label, x.value]), [['Like A', 0.9], ['Like B', 0.4], ['critic score', 0.7]], 'measures, named apart');
     console.log('[ok] meters and sweep helpers');
+
+    // Mint: B − A at three lengths; a named one is kept and comes back by name.
+    eq(Array.from(mintDirection([1, 0], [1, 2], 'raw')), [0, 2], 'raw is B − A');
+    eq(Array.from(mintDirection([1, 0], [1, 2], 'unit')), [0, 1], 'unit has length 1');
+    const matched = mintDirection([3, 4], [3, 4 + 1], 'match'); // |A| 5, |B| ~5.83
+    assert(Math.abs(Math.hypot(...matched) - (5 + Math.hypot(3, 5)) / 2) < 1e-5, 'match is as long as A and B on average');
+    const vstore = { getPrimaryInstallDir: () => path.join(root, 'vec-models') };
+    const runIn = (id, params, inputs = {}) => reg.get(id).run({ params, inputs, store: vstore, deviceIndex: 0, emitProgress: () => {}, checkCancelled: () => {} });
+    const calm = createVector('t.voice', [1, 1, 0], { label: 'calm' }), glad = createVector('t.voice', [1, 3, 0], { label: 'glad' });
+    const minted = (await runIn('vector.mint', { mode: 'raw', name: 'Calm to Glad' }, { a: calm, b: glad })).direction;
+    eq([minted.space, minted.payload.label, minted.payload.values], ['t.voice', 'Calm to Glad', [0, 2, 0]], 'minted, in the examples\' space');
+    eq(listVectors(vstore).map((v) => [v.name, v.space, v.dim]), [['Calm to Glad', 't.voice', 3]], 'kept on the machine');
+    const back = (await runIn('vector.saved', { name: 'calm to glad' })).vector;
+    eq([back.space, back.payload.values], ['t.voice', [0, 2, 0]], 'brought back by name');
+    let msg = '';
+    try { await runIn('vector.saved', { name: 'nope' }); } catch (e) { msg = e.message; }
+    assert(msg.includes('Calm to Glad'), `a missing name lists what is kept (${msg})`);
+    msg = '';
+    try { await runIn('vector.mint', {}, { a: calm, b: createVector('t.other', [1, 1, 1]) }); } catch (e) { msg = e.message; }
+    assert(msg.includes('t.other'), 'two spaces do not make a direction');
+    console.log('[ok] mint, keep and bring back a direction');
 }
 
 async function main() {

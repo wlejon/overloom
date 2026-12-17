@@ -18,7 +18,16 @@ function ensureTensorInit() {
     return Boolean(bro.tensor.available);
 }
 
-function probeLocalHardware(nodeId = 'local', label = 'Local Machine') {
+function queryGpu(fn, key) {
+    try {
+        if (typeof bro === 'undefined' || !bro.gpu || typeof bro.gpu[fn] !== 'function') return null;
+        return bro.gpu[fn](key) || null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function probeLocalHardware(nodeId = 'local', label = 'This machine') {
     const hasTensor = ensureTensorInit();
     const t = hasTensor ? bro.tensor : null;
     const backend = t ? (t.backend || 'cpu') : 'cpu';
@@ -46,22 +55,28 @@ function probeLocalHardware(nodeId = 'local', label = 'Local Machine') {
                 try { stats = t.memoryStats() || stats; } catch (__) {}
             }
         }
-        // Conservative usable budget estimate: 70% of RAM for unified, 12 GiB default heuristic for discrete if unknown.
+        // The card's own name and VRAM when bro.gpu can report them; otherwise a budget estimate
+        // (65% of RAM on unified memory, 12 GiB on a discrete card).
+        const gpuKey = deviceCount > 1 ? `${backend}:${i}` : backend;
+        const gpuName = backend !== 'cpu' ? queryGpu('deviceName', gpuKey) : null;
+        const gpuMem = backend !== 'cpu' ? queryGpu('memoryInfo', gpuKey) : null;
         const budgetBytes = backend === 'cpu'
             ? Math.floor(totalRam * 0.5)
             : (unifiedMemory
                 ? Math.floor(totalRam * 0.65)
-                : 12 * 1024 * 1024 * 1024);
+                : ((gpuMem && gpuMem.totalBytes) || 12 * 1024 * 1024 * 1024));
 
         devices.push({
             index: i,
             id: `${nodeId}:dev${i}`,
             name: backend === 'cpu'
                 ? `${cpus[0] ? cpus[0].model : 'CPU'} (${cpus.length}T)`
-                : `${backend.toUpperCase()} Device ${i}${unifiedMemory ? ' (Unified)' : ''}`,
+                : (gpuName || `${backend.toUpperCase()} GPU ${i}`),
             backend,
             unifiedMemory,
-            currentBytes: stats.currentBytes || 0,
+            // Models allocate natively, outside bro.tensor's pool: the device-wide figure counts them.
+            currentBytes: Math.max(stats.currentBytes || 0,
+                gpuMem && gpuMem.totalBytes ? gpuMem.totalBytes - (gpuMem.freeBytes || 0) : 0),
             peakBytes: stats.peakBytes || 0,
             allocCount: stats.allocCount || 0,
             budgetBytes,

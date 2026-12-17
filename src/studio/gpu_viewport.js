@@ -1,6 +1,7 @@
-// Overloom Studio — Zero-Copy GPU Viewport Presenter.
-// Presents transferred GpuTensors directly via canvas.getContext('kernel') (zero CPU readback),
-// with optional live .bk GPU grading shader compiled in-process on bro.kernel.
+// Overloom Studio — GPU viewport presenter.
+// Presents GpuTensors straight onto a canvas.getContext('kernel') (no CPU readback), RGBA8 bytes
+// through a GPU buffer, or a 2D canvas when there is no GPU; and applies the live .bk grade
+// (the Look sliders) on the GPU to either kind of source.
 
 'use strict';
 
@@ -12,8 +13,8 @@ class GpuViewport {
         this.ctx2d = null;
         this.compiledGradeSource = null;
         this.gradeKernel = null;
-        this.outBuf = null;
-        this.outBufBytes = 0;
+        this.bufs = {}; // name -> { buf, bytes }
+        this.srcRgba = null; // the RGBA8 array last uploaded as the grade source
 
         if (this.useKernelGpu) {
             try {
@@ -36,9 +37,33 @@ class GpuViewport {
         return this.gradeKernel;
     }
 
+    _buffer(name, bytes) {
+        const cur = this.bufs[name];
+        if (cur && cur.bytes === bytes) return cur.buf;
+        if (cur && typeof cur.buf.destroy === 'function') cur.buf.destroy();
+        const buf = bro.kernel.createBuffer(bytes);
+        this.bufs[name] = { buf, bytes };
+        if (name === 'src') this.srcRgba = null;
+        return buf;
+    }
+
+    /** RGBA8 bytes as an rgba32f GPU buffer, uploaded only when the bytes change. */
+    _rgbaSource(rgba, w, h) {
+        const buf = this._buffer('src', w * h * 16);
+        if (this.srcRgba !== rgba) {
+            const n = w * h * 4;
+            const f = new Float32Array(n);
+            const inv = 1 / 255;
+            for (let i = 0; i < n; i++) f[i] = rgba[i] * inv;
+            buf.write(f);
+            this.srcRgba = rgba;
+        }
+        return buf;
+    }
+
     /**
      * Presents a MediaValue (image/mask/scene3d) or raw { width, height, rgba?, tensor? }.
-     * Returns { mode: 'gpu-zero-copy' | 'gpu-bk-graded' | '2d-canvas', width, height }.
+     * Returns { mode: 'gpu-zero-copy' | 'gpu-graded' | 'gpu-rgba8' | '2d-canvas', width, height }.
      */
     present(imageOrVal, liveGrade = null) {
         const p = imageOrVal && imageOrVal.__overloomValue ? imageOrVal.payload : imageOrVal;
@@ -50,55 +75,46 @@ class GpuViewport {
         if (this.canvas.width !== w) this.canvas.width = w;
         if (this.canvas.height !== h) this.canvas.height = h;
 
-        // Path 1: Zero-copy GPU GpuTensor -> optional live .bk GPU shader -> kernel canvas!
-        if (this.kernelCtx && p.tensor && !p.tensor.disposed) {
-            if (liveGrade && liveGrade.bkSource) {
-                try {
-                    const kern = this.ensureGradeKernel(liveGrade.bkSource);
-                    const needBytes = w * h * 16;
-                    if (!this.outBuf || this.outBufBytes !== needBytes) {
-                        if (this.outBuf && typeof this.outBuf.destroy === 'function') this.outBuf.destroy();
-                        this.outBuf = bro.kernel.createBuffer(needBytes);
-                        this.outBufBytes = needBytes;
-                    }
-                    const srcBuf = bro.kernel.fromTensor(p.tensor);
-                    kern.dispatch(
-                        [w, h],
-                        srcBuf,
-                        this.outBuf,
-                        Number(liveGrade.exposure || 0),
-                        Number(liveGrade.contrast ?? 1),
-                        Number(liveGrade.saturation ?? 1),
-                        Number(liveGrade.gamma ?? 1),
-                        Number(liveGrade.vignette || 0),
-                        w,
-                        h
-                    );
-                    this.kernelCtx.present(this.outBuf, { format: 'rgba32f' });
-                    return { mode: 'gpu-bk-graded', width: w, height: h };
-                } catch (_) {
-                    // Fall through to direct tensor present
-                }
+        const hasTensor = Boolean(p.tensor && !p.tensor.disposed);
+        const hasRgba = p.rgba instanceof Uint8Array;
+
+        if (this.kernelCtx && liveGrade && liveGrade.bkSource && (hasTensor || hasRgba)) {
+            try {
+                const kern = this.ensureGradeKernel(liveGrade.bkSource);
+                const out = this._buffer('grade', w * h * 16);
+                const src = hasTensor ? bro.kernel.fromTensor(p.tensor) : this._rgbaSource(p.rgba, w, h);
+                kern.dispatch(
+                    [w, h],
+                    src,
+                    out,
+                    Number(liveGrade.exposure || 0),
+                    Number(liveGrade.contrast ?? 1),
+                    Number(liveGrade.saturation ?? 1),
+                    Number(liveGrade.gamma ?? 1),
+                    Number(liveGrade.vignette || 0),
+                    w,
+                    h
+                );
+                this.kernelCtx.present(out, { format: 'rgba32f' });
+                return { mode: 'gpu-graded', width: w, height: h };
+            } catch (_) {
+                // Present ungraded below.
             }
+        }
+
+        if (this.kernelCtx && hasTensor) {
             this.kernelCtx.present(p.tensor, { format: 'rgba32f' });
             return { mode: 'gpu-zero-copy', width: w, height: h };
         }
 
-        // Path 2: RGBA8 buffer on kernel canvas
-        if (this.kernelCtx && p.rgba instanceof Uint8Array) {
-            const needBytes = w * h * 4;
-            if (!this.outBuf || this.outBufBytes !== needBytes) {
-                if (this.outBuf && typeof this.outBuf.destroy === 'function') this.outBuf.destroy();
-                this.outBuf = bro.kernel.createBuffer(needBytes);
-                this.outBufBytes = needBytes;
-            }
-            this.outBuf.write(p.rgba);
-            this.kernelCtx.present(this.outBuf, { format: 'rgba8' });
+        if (this.kernelCtx && hasRgba) {
+            const buf = this._buffer('rgba8', w * h * 4);
+            buf.write(p.rgba);
+            this.kernelCtx.present(buf, { format: 'rgba8' });
             return { mode: 'gpu-rgba8', width: w, height: h };
         }
 
-        // Path 3: 2D canvas fallback (--no-gpu)
-        if (this.ctx2d && p.rgba instanceof Uint8Array) {
+        if (this.ctx2d && hasRgba) {
             const imgData = this.ctx2d.createImageData(w, h);
             imgData.data.set(p.rgba.subarray(0, w * h * 4));
             this.ctx2d.putImageData(imgData, 0, 0);
@@ -109,10 +125,11 @@ class GpuViewport {
     }
 
     destroy() {
-        if (this.outBuf && typeof this.outBuf.destroy === 'function') {
-            this.outBuf.destroy();
-            this.outBuf = null;
+        for (const k of Object.keys(this.bufs)) {
+            const b = this.bufs[k].buf;
+            if (b && typeof b.destroy === 'function') b.destroy();
         }
+        this.bufs = {};
     }
 }
 
@@ -127,33 +144,7 @@ function drawRgbaTo2DCanvas(canvas, rgba, width, height) {
     ctx.putImageData(imgData, 0, 0);
 }
 
-function drawWaveform(canvas, peaks) {
-    if (!canvas || !Array.isArray(peaks)) return;
-    const w = canvas.width || 224;
-    const h = canvas.height || 54;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.fillStyle = '#08090c';
-    ctx.fillRect(0, 0, w, h);
-
-    const mid = h * 0.5;
-    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
-    ctx.beginPath();
-    ctx.moveTo(0, mid);
-    ctx.lineTo(w, mid);
-    ctx.stroke();
-
-    const barW = w / Math.max(1, peaks.length);
-    ctx.fillStyle = '#34d399';
-    for (let i = 0; i < peaks.length; i++) {
-        const amp = Math.max(0.04, Math.min(1, peaks[i] * 2.2));
-        const bh = amp * (h - 8);
-        ctx.fillRect(i * barW + 0.5, mid - bh * 0.5, Math.max(1, barW - 1), bh);
-    }
-}
-
 module.exports = {
     GpuViewport,
     drawRgbaTo2DCanvas,
-    drawWaveform,
 };

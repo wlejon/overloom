@@ -9,6 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createMediaValue } = require('../../ir/types.js');
+const { plainSplatCloud } = require('../../ir/splat_cloud.js');
 const { ensureTensorInit } = require('../../fabric/hardware.js');
 
 function makeGpuTensorFromRgba8(rgba8, width, height) {
@@ -79,7 +80,7 @@ const MODERN_IMAGE_BLUEPRINT = {
         const modelName = String(ctx.params.model || 'sana-600m');
         const modelDir = ctx.store ? ctx.store.find(modelName) : null;
         if (!modelDir) {
-            throw new Error(`Model '${modelName}' is not installed on this node. Connect a remote GPU server or open Compute & Models.`);
+            throw new Error(`Model '${modelName}' is not on this machine or any connected server. Add a GPU server that has it in Servers & Models.`);
         }
 
         const promptPayload = ctx.inputs.prompt && ctx.inputs.prompt.payload;
@@ -239,7 +240,7 @@ const QWEN_TTS_BLUEPRINT = {
         const modelName = String(ctx.params.model || 'qwen3-tts-1.7b-voicedesign');
         const modelDir = ctx.store ? ctx.store.find(modelName) : null;
         if (!modelDir) {
-            throw new Error(`Voice model '${modelName}' is not installed on this node. Connect Halo GPU Server or install it in Compute & Models.`);
+            throw new Error(`Voice model '${modelName}' is not on this machine or any connected server. Add a GPU server that has it in Servers & Models.`);
         }
 
         const scriptInput = ctx.inputs.script && ctx.inputs.script.payload
@@ -329,8 +330,13 @@ const TRIPOSPLAT_BLUEPRINT = {
     ],
     params: [
         { key: 'model', label: '3D Model', type: 'model', modalityFilter: 'scene3d', default: 'triposplat' },
-        { key: 'steps', label: 'Flow Steps', type: 'number', min: 4, max: 30, step: 2, default: 12 },
-        { key: 'numGaussians', label: 'Gaussians', type: 'select', options: ['32768', '65536', '131072'], default: '65536' },
+        { key: 'steps', label: 'Detail Steps', type: 'range', min: 4, max: 30, step: 2, default: 12,
+          hint: 'More steps give finer shape; time grows with them.' },
+        { key: 'numGaussians', label: 'Point Count', type: 'select', options: ['32768', '65536', '131072', '262144'], default: '131072',
+          optionLabels: { '32768': '33k', '65536': '66k', '131072': '131k', '262144': '262k' },
+          hint: 'How many points make up the model: more is finer and slower to build and view.' },
+        { key: 'removeBackground', label: 'Remove Background', type: 'boolean', default: true,
+          hint: 'Cut the object out of its backdrop first, so only the object is built.' },
     ],
 
     async run(ctx) {
@@ -344,19 +350,27 @@ const TRIPOSPLAT_BLUEPRINT = {
         const modelName = String(ctx.params.model || 'triposplat');
         const modelDir = ctx.store ? ctx.store.find(modelName) : null;
         if (!modelDir) {
-            throw new Error(`3D model '${modelName}' is not installed on this node.`);
+            throw new Error(`3D model '${modelName}' is not on this machine or any connected server. Add a GPU server that has it in Servers & Models.`);
         }
 
-        const cacheKey = `triposplat:${modelDir}@${ctx.deviceIndex}`;
+        // BiRefNet (when installed on this node) lets generate() cut the subject from its backdrop.
+        const birefDir = ctx.store ? ctx.store.find('birefnet') : null;
+        const birefFile = birefDir
+            ? (fs.existsSync(path.join(birefDir, 'model.safetensors')) ? path.join(birefDir, 'model.safetensors') : birefDir)
+            : null;
+
+        const cacheKey = `triposplat:${modelDir}:${birefFile || 'nomatte'}@${ctx.deviceIndex}`;
         let ts = ctx.weightCache ? ctx.weightCache.get(cacheKey) : null;
         if (!ts) {
-            ctx.emitProgress(0, 2, 'Loading TripoSplat...');
-            ts = bro.triposplat.load({
+            ctx.emitProgress(0, 2, 'Loading TripoSplat');
+            const paths = {
                 dinov3: path.join(modelDir, 'clip_vision', 'dino_v3_vit_h.safetensors'),
                 vae: path.join(modelDir, 'vae', 'flux2-vae.safetensors'),
                 flow: path.join(modelDir, 'diffusion_models', 'triposplat_fp16.safetensors'),
                 decoder: path.join(modelDir, 'vae', 'triposplat_vae_decoder_fp16.safetensors'),
-            });
+            };
+            if (birefFile) paths.birefnet = birefFile;
+            ts = bro.triposplat.load(paths);
             if (ctx.weightCache) {
                 ctx.weightCache.put(cacheKey, {
                     modelId: modelName,
@@ -367,20 +381,21 @@ const TRIPOSPLAT_BLUEPRINT = {
             }
         }
         ctx.checkCancelled();
-        ctx.emitProgress(1, 2, 'Reconstructing 3D Gaussian Splat...');
+        const removeBackground = ctx.params.removeBackground !== false && Boolean(ts.backgroundRemoval);
+        ctx.emitProgress(1, 2, removeBackground ? 'Cutting out the subject and building the 3D model' : 'Building the 3D model');
 
         const w = img.width || img.payload.width;
         const h = img.height || img.payload.height;
         const cloud = ts.generate({ data: img.payload.rgba, width: w, height: h }, {
             steps: Math.max(4, Math.round(ctx.params.steps || 12)),
-            numGaussians: parseInt(ctx.params.numGaussians || '65536', 10),
+            numGaussians: parseInt(ctx.params.numGaussians || '131072', 10),
+            removeBackground,
         });
-        if (!cloud || cloud.cancelled) throw new Error('TripoSplat cancelled');
-
-        const outDir = path.join(os.tmpdir(), 'overloom-splats');
-        fs.mkdirSync(outDir, { recursive: true });
-        const plyPath = path.join(outDir, `overloom_${Date.now()}.ply`);
-        if (typeof ts.exportPLY === 'function') ts.exportPLY(plyPath, cloud);
+        if (!cloud || cloud.cancelled) {
+            const err = new Error('Run cancelled');
+            err.cancelled = true;
+            throw err;
+        }
         ctx.emitProgress(2, 2, 'Done');
 
         return {
@@ -389,8 +404,9 @@ const TRIPOSPLAT_BLUEPRINT = {
                 height: h,
                 rgba: img.payload.rgba,
                 splatCount: cloud.count || 0,
-                plyPath,
-                objects: [`TripoSplat (${cloud.count || 0} Gaussians)`],
+                backgroundRemoved: removeBackground,
+                cloud: plainSplatCloud(cloud),
+                objects: [`TripoSplat (${cloud.count || 0} points)`],
             }, { width: w, height: h }),
         };
     },

@@ -1,19 +1,11 @@
-// Overloom Studio — Main Windowed Controller.
-// Clean, modern SOTA workflow: Create Image (Qwen-Image 2.1 / Sana 1.6B & 600M / FLUX.1),
-// Edit Image, Voice & Speech (Qwen3-TTS), LLM-Directed Image, and Image to 3D (TripoSplat),
-// with dynamic local + remote model pickers and zero-copy GPU presentation.
+// Overloom Studio — the windowed app's controller.
+// Owns the workspaces (each a session: graph, Takes with their outputs, undo history), runs,
+// presenting results on the Stage, GPU server connections and the top bar. Graph editing,
+// projects, drag-and-drop, keyboard shortcuts and the command palette live in app_commands.js.
 
 'use strict';
 
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-const { FlowGraph } = require('../ir/graph.js');
-const { saveProjectFile, loadProjectFile, listSavedProjects } = require('../ir/project_io.js');
-const { readPngProvenance, savePngWithProvenance } = require('../ir/adapters/png_provenance.js');
-const { saveWavFile } = require('../ir/adapters/wav_export.js');
 const { FabricHub } = require('../fabric/transport.js');
-const { formatBytes } = require('../fabric/hardware.js');
 const { runBranchSweep } = require('../fabric/sweep.js');
 const { createStarterFlow } = require('../models/registry.js');
 const { StageView } = require('./stage/stage_view.js');
@@ -21,932 +13,687 @@ const { SweepModal } = require('./stage/sweep_modal.js');
 const { FlowView } = require('./flow/flow_view.js');
 const { ComputeDrawer } = require('./compute/compute_drawer.js');
 const { CommandPalette } = require('./command_palette.js');
+const { Inspector } = require('./inspector/inspector.js');
+const { ConnectionManager } = require('./connections.js');
+const { RunController } = require('./run_controller.js');
+const { Toasts } = require('./toasts.js');
+const { WORKSPACES, getWorkspace, workspaceReadiness, WorkspaceLauncher } = require('./workspaces.js');
+const { captureOutput, primaryValue, upstreamImage } = require('./outputs.js');
+const { exportOutput } = require('./exports.js');
+const { installCommands } = require('./app_commands.js');
+const { escapeHtml, formatDuration, modKey } = require('./ui_util.js');
 
-const IMAGE_MODEL_PRIORITY = ['sana-1600m', 'sana-600m', 'qwen-image-2.1', 'flux-schnell-fp8', 'pixart-sigma'];
-const AUDIO_MODEL_PRIORITY = ['qwen3-tts-1.7b-voicedesign', 'qwen3-tts-1.7b-customvoice', 'qwen3-tts-0.6b-customvoice', 'qwen3-tts-0.6b-base'];
-const LLM_MODEL_PRIORITY = ['Qwen3-0.6B', 'Qwen3.5-0.8B', 'Qwen3-VL-2B-Instruct', 'gemma-2-2b-it'];
+const MODEL_PRIORITY = {
+    image: ['sana-1600m', 'sana-600m', 'qwen-image-2.1', 'flux-schnell-fp8', 'pixart-sigma'],
+    audio: ['qwen3-tts-1.7b-voicedesign', 'qwen3-tts-1.7b-customvoice', 'qwen3-tts-0.6b-customvoice', 'qwen3-tts-0.6b-base'],
+    text: ['Qwen3-0.6B', 'Qwen3.5-0.8B', 'Qwen3-VL-2B-Instruct', 'gemma-2-2b-it'],
+};
+const LAST_WORKSPACE_KEY = 'overloom.workspace';
+const UNDO_LIMIT = 60;
+const COALESCE_MS = 1500;
 
 class OverloomApp {
     constructor() {
         this.hub = new FabricHub({ useWorker: true, workerScript: 'worker.js' });
-        this.graph = createStarterFlow('create-image');
+        this.connections = new ConnectionManager(this.hub);
+        this.sessions = new Map();
+        this.workspaceId = null;
+        this.session = null;
         this.lens = 'stage';
-        this.selectedNodeId = this.graph.stage.primaryNodeId;
+        this.selectedNodeId = null;
         this.glassBoxNodeId = null;
-        this.liveGradeAuto = true;
-        this.runningId = null;
         this.debounceTimer = null;
-        this.lastResults = {};
-        this.lastRoutePlan = {};
-        this.lastMetrics = {};
-        this.takeThumbnails = new Map();
-        this.undoStack = [];
-        this.redoStack = [];
-        this.currentProjectPath = null;
+        this.lastEdit = { key: null, at: 0 };
+        this.prevServerStatus = new Map();
 
         this._mountShell();
+        this.runs = new RunController(this.hub, this._runHost());
+        this.connections.onChange(() => this._onConnectionsChanged());
+        this.hub.onEvent((evt) => {
+            if (evt.type === 'node:start') this.flowView.setNodeStatus(evt.nodeId, { state: 'running' });
+            else if (evt.type === 'node:done') this.flowView.setNodeStatus(evt.nodeId, { state: evt.cached ? 'cached' : 'done', ms: evt.elapsedMs || 0 });
+            else if (evt.type === 'model:progress') this.computeDrawer.setProvisionProgress(evt.progress);
+        });
         this._bindGlobalDrop();
         this._bindKeyboard();
     }
 
+    // ── Session accessors ────────────────────────────────────────────────────
+    get graph() { return this.session.graph; }
+    set graph(g) { this.session.graph = g; }
+    get lastResults() { return this.session.lastResults; }
+    get lastRoutePlan() { return this.session.lastRoutePlan; }
+    get lastMetrics() { return this.session.lastMetrics; }
+    get runningId() { return this.runs.current ? this.runs.current.runId : null; }
+
+    currentWorkspace() { return getWorkspace(this.workspaceId); }
+
+    // ── Shell ────────────────────────────────────────────────────────────────
     _mountShell() {
         const root = document.getElementById('app');
         root.innerHTML = `
             <header class="topbar">
-                <div class="brand-group">
-                    <div class="brand-mark"><div class="brand-glyph"></div>OVERLOOM</div>
-                    <select class="template-select" id="template-select" style="width:210px">
-                        <option value="create-image">Create Image</option>
-                        <option value="edit-image">Edit Image (Qwen-Image 2.1)</option>
-                        <option value="voice-speech">Voice &amp; Speech (Qwen3-TTS)</option>
-                        <option value="llm-directed">LLM-Directed Image</option>
-                        <option value="image-to-3d">Image to 3D (TripoSplat)</option>
-                    </select>
+                <div class="topbar-left">
+                    <button class="workspace-btn" id="workspace-btn" title="Switch workspace (W)">
+                        <span class="brand-glyph"></span>
+                        <span class="workspace-btn-text">
+                            <span class="workspace-btn-kicker">OVERLOOM</span>
+                            <span class="workspace-btn-title" id="workspace-title">Create Image</span>
+                        </span>
+                        <span class="workspace-btn-caret">▾</span>
+                    </button>
                 </div>
-
                 <div class="lens-tabs" id="lens-tabs">
-                    <button class="lens-tab active" data-lens="stage">Stage</button>
-                    <button class="lens-tab" data-lens="split">Split</button>
-                    <button class="lens-tab" data-lens="flow">Flow</button>
+                    <button class="lens-tab active" data-lens="stage" title="Stage (1)">Stage</button>
+                    <button class="lens-tab" data-lens="split" title="Stage and Flow side by side (2)">Split</button>
+                    <button class="lens-tab" data-lens="flow" title="Flow (3)">Flow</button>
                 </div>
-
-                <div class="transport-group">
-                    <button class="btn btn-primary" id="btn-run" title="Run (Space)">Run</button>
-                    <button class="btn" id="btn-fork" title="Fork Take (F)">Fork</button>
-                    <button class="btn" id="btn-save" title="Save Project (Ctrl+S)">Save</button>
-                    <button class="btn" id="btn-export" title="Export PNG">Export</button>
-                    <button class="btn" id="btn-cmd" title="Command Palette (Ctrl+K)">⌘K</button>
-                    <div class="hw-pill" id="hw-pill" title="Open Compute Fabric & Models">
-                        <span class="hw-dot"></span>
-                        <span id="hw-pill-text">Probing...</span>
+                <div class="topbar-right">
+                    <button class="btn btn-primary run-btn" id="btn-run" title="Run (Space)">Run</button>
+                    <button class="btn" id="btn-vary" title="New seed and run (V)">Vary</button>
+                    <span class="topbar-sep"></span>
+                    <button class="btn btn-ghost" id="btn-export" title="Export (${escapeHtml(modKey('E'))})">Export</button>
+                    <button class="btn btn-ghost" id="btn-save" title="Save project (${escapeHtml(modKey('S'))})">Save</button>
+                    <button class="btn btn-ghost" id="btn-cmd" title="All commands (${escapeHtml(modKey('K'))})">${escapeHtml(modKey('K'))}</button>
+                    <div class="status-pill" id="status-pill" title="Servers & Models">
+                        <span class="status-dot" id="status-dot"></span>
+                        <span class="status-pill-text" id="status-text">Starting…</span>
                     </div>
                 </div>
             </header>
-
             <div class="workspace">
                 <div class="main-pane">
                     <div class="lens-container" id="lens-container" data-lens="stage">
                         <div class="stage-pane" id="stage-pane"></div>
                         <div class="flow-pane" id="flow-pane"></div>
                     </div>
-                    <div class="status-toast" id="status-toast"></div>
                 </div>
-
-                <aside class="inspector">
-                    <div class="inspector-head">
-                        <span class="inspector-title" id="inspector-title">Controls</span>
-                    </div>
-                    <div class="inspector-body" id="inspector-body"></div>
-                </aside>
-
+                <aside class="inspector" id="inspector"></aside>
                 <div class="drawer-backdrop" id="drawer-backdrop"></div>
                 <div class="modal-backdrop" id="sweep-backdrop"></div>
                 <div class="modal-backdrop" id="cmd-backdrop"></div>
+                <div class="modal-backdrop" id="launcher-backdrop"></div>
+                <div id="toasts"></div>
             </div>
         `;
+        const q = (sel) => root.querySelector(sel);
+        this.lensContainer = q('#lens-container');
+        this.runBtn = q('#btn-run');
+        this.toasts = new Toasts(q('#toasts'));
 
-        this.lensContainer = root.querySelector('#lens-container');
-        this.inspectorTitle = root.querySelector('#inspector-title');
-        this.inspectorBody = root.querySelector('#inspector-body');
-        this.hwPillText = root.querySelector('#hw-pill-text');
-        this.toastEl = root.querySelector('#status-toast');
-
-        this.stageView = new StageView(root.querySelector('#stage-pane'), {
+        this.stageView = new StageView(q('#stage-pane'), {
             onRun: () => this.runFlow({ recordTake: true }),
-            onOpenCompute: () => {
-                this.computeDrawer.render(this.hub);
-                this.computeDrawer.open();
-            },
-            onSelectTake: (takeId) => this._selectTake(takeId),
-            onOpenSweep: () => this.sweepModal.open(),
+            onCancel: () => this.runs.cancel(),
+            onSelectTake: (id) => this._selectTake(id),
+            onDeleteTake: (id) => this._deleteTake(id),
+            onOpenSweep: () => this.sweepModal.open(this.graph),
             onApplyMask: (grid) => this._applyPaintedMask(grid),
-            onExportWav: (audioVal) => this._exportWav(audioVal),
+            onPromptEdit: (node, key, value) => this.editParam(node, key, value, { coalesce: true, fromDock: true }),
+            onShowFlow: (nodeId) => { if (nodeId) this.selectedNodeId = nodeId; this.setLens('split'); },
         });
-
-        this.sweepModal = new SweepModal(root.querySelector('#sweep-backdrop'), {
+        this.inspector = new Inspector(q('#inspector'), this);
+        this.sweepModal = new SweepModal(q('#sweep-backdrop'), {
             onRunSweep: (spec, onCandidate) => runBranchSweep(this.hub, this.graph, Object.assign({}, spec, { onCandidate })),
             onPromote: (cand) => this._promoteSweepCandidate(cand),
         });
-
-        this.cmdPalette = new CommandPalette(root.querySelector('#cmd-backdrop'));
-
-        this.flowView = new FlowView(root.querySelector('#flow-pane'), {
-            onSelectNode: (nid) => {
-                this.selectedNodeId = nid;
-                this.glassBoxNodeId = null;
-                this.flowView.render(this.graph, this.selectedNodeId, this.lastRoutePlan);
-                this._renderInspector();
-            },
-            onGlassBox: (nid) => {
-                this.selectedNodeId = nid;
-                this.glassBoxNodeId = nid;
-                this._renderInspector();
-                this.toast(`Glass Box opened: ${nid}`);
-            },
+        this.cmdPalette = new CommandPalette(q('#cmd-backdrop'));
+        this.launcher = new WorkspaceLauncher(q('#launcher-backdrop'), { onPick: (id) => this.openWorkspace(id) });
+        this.flowView = new FlowView(q('#flow-pane'), {
+            onSelectNode: (nid) => { this.selectedNodeId = nid; this.glassBoxNodeId = null; this._renderFlow(); this.inspector.render(); },
+            onGlassBox: (nid) => { this.selectedNodeId = nid; this.glassBoxNodeId = nid; this.inspector.render(); },
             onAddNode: (bpId) => this._addInstrument(bpId),
             onDeleteNode: (nid) => this._deleteInstrument(nid),
             onWire: (fn, fp, tn, tp) => this._wirePorts(fn, fp, tn, tp),
             onUnwire: (eid) => this._unwireEdge(eid),
+            labelForNode: (id) => this.labelFor(id),
         });
-
-        this.computeDrawer = new ComputeDrawer(root.querySelector('#drawer-backdrop'), {
+        this.computeDrawer = new ComputeDrawer(q('#drawer-backdrop'), {
             onRefresh: async () => {
                 await this.hub.refreshTopology();
-                this._updateHardwarePill();
-                this.computeDrawer.render(this.hub);
-                this._renderInspector();
-            },
-            onConnectRemote: async (url, token) => {
-                try {
-                    this.toast(`Connecting to ${url}...`);
-                    await this.hub.connectRemote(url, token);
-                    this._updateHardwarePill();
-                    this._syncBestAvailableModels();
-                    this.computeDrawer.render(this.hub);
-                    this._renderInspector();
-                    this._updateEmptyPrompt();
-                    this.toast('Connected remote GPU server');
-                } catch (err) {
-                    this.toast(`Connect failed: ${err.message}`);
-                }
-            },
-            onDisconnectRemote: (nodeId) => {
-                this.hub.disconnectRemote(nodeId);
-                this._updateHardwarePill();
-                this.computeDrawer.render(this.hub);
-                this._renderInspector();
-                this.toast(`Disconnected ${nodeId}`);
-            },
-            onPreferRemote: (val) => {
-                this.hub.preferRemoteForModels = Boolean(val);
-                this.toast(val ? 'Heavy models routed to remote GPUs' : 'Routing set to Auto');
+                this._renderStatus();
+                this.computeDrawer.render(this.hub, this.connections);
             },
             onProvisionModel: async (nodeId, modelId) => {
                 try {
-                    this.toast(`Provisioning ${modelId} on ${nodeId}...`);
+                    this.toast(`Downloading ${modelId} to ${this.labelFor(nodeId)}…`);
                     await this.hub.provisionModel(nodeId, modelId);
-                    this.computeDrawer.render(this.hub);
-                    this._renderInspector();
-                    this.toast(`Provisioned ${modelId} on ${nodeId}`);
+                    this._modelsChanged();
+                    this.toast(`${modelId} is ready on ${this.labelFor(nodeId)}`, { kind: 'ok' });
                 } catch (err) {
-                    this.toast(`Provision failed: ${err.message}`);
+                    this.toast(`Download failed: ${err.message}`, { kind: 'bad' });
                 }
             },
         });
 
-        root.querySelectorAll('.lens-tab').forEach((btn) => {
-            btn.addEventListener('click', () => this.setLens(btn.dataset.lens));
-        });
-        root.querySelector('#template-select').addEventListener('change', (e) => {
-            this.loadTemplate(e.target.value);
-        });
-        root.querySelector('#btn-run').addEventListener('click', () => this.runFlow({ recordTake: true }));
-        root.querySelector('#btn-fork').addEventListener('click', () => this._forkTake());
-        root.querySelector('#btn-save').addEventListener('click', () => this.saveProject());
-        root.querySelector('#btn-export').addEventListener('click', () => this._exportPng());
-        root.querySelector('#btn-cmd').addEventListener('click', () => this.openCommandPalette());
-        root.querySelector('#hw-pill').addEventListener('click', () => {
-            this.computeDrawer.render(this.hub);
-            this.computeDrawer.open();
-        });
+        root.querySelectorAll('.lens-tab').forEach((btn) => btn.addEventListener('click', () => this.setLens(btn.dataset.lens)));
+        q('#workspace-btn').addEventListener('click', () => this.openLauncher());
+        this.runBtn.addEventListener('click', () => (this.runs.running ? this.runs.cancel() : this.runFlow({ recordTake: true })));
+        q('#btn-vary').addEventListener('click', () => this.vary());
+        q('#btn-export').addEventListener('click', () => this.exportCurrent());
+        q('#btn-save').addEventListener('click', () => this.saveProject());
+        q('#btn-cmd').addEventListener('click', () => this.openCommandPalette());
+        q('#status-pill').addEventListener('click', () => this.openCompute());
     }
 
     async boot() {
-        this.hub.onEvent((evt) => {
-            if (evt.type === 'node:start') {
-                this.flowView.setNodeStatus(evt.nodeId, { state: 'running' });
-            } else if (evt.type === 'node:done') {
-                this.flowView.setNodeStatus(evt.nodeId, {
-                    state: evt.cached ? 'cached' : 'done',
-                    ms: evt.elapsedMs || 0,
-                });
-            } else if (evt.type === 'node:progress') {
-                const pct = evt.totalSteps ? (evt.step / evt.totalSteps) * 100 : 20;
-                this.stageView.setProgress(pct, evt.detail || `Step ${evt.step}/${evt.totalSteps}`);
-            } else if (evt.type === 'node:preview') {
-                this.stageView.presentPreview(evt.preview);
-            } else if (evt.type === 'model:progress') {
-                this.computeDrawer.setProvisionProgress(evt.progress);
-            }
-        });
-
         const info = await this.hub.init();
         this.flowView.setBlueprints(info.blueprints);
-        this._syncBestAvailableModels();
-        this._updateHardwarePill();
-        this.computeDrawer.render(this.hub);
-        this.flowView.render(this.graph, this.selectedNodeId, this.lastRoutePlan);
-        this._renderInspector();
-        this._updateEmptyPrompt();
-
+        let startId = 'create-image';
+        try {
+            const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(LAST_WORKSPACE_KEY) : null;
+            if (saved && getWorkspace(saved)) startId = saved;
+        } catch (_) {}
+        this.openWorkspace(startId);
+        this._renderStatus();
         window.__overloom = this;
+        // Saved servers connect in the background; the UI updates as each one answers.
+        this.connections.connectSaved();
     }
 
-    /**
-     * Collects all installed models across Local + Connected Remote GPUs, filtered by modality.
-     */
-    _collectInstalledModels(modalityFilter = null) {
-        const nodes = this.hub.router.listNodes();
+    // ── Models & machines ────────────────────────────────────────────────────
+    /** Installed models on every connected machine, optionally of one modality. */
+    collectInstalledModels(modalityFilter = null) {
         const out = [];
         const seen = new Set();
-        for (const n of nodes) {
-            const cat = this.hub.catalogs.get(n.id) || [];
-            for (const m of cat) {
-                if (!m || !m.installed) continue;
-                if (m.family === 'sd15-legacy') continue; // Keep ancient SD 1.5 out of primary dropdowns
+        for (const n of this.hub.router.listNodes()) {
+            for (const m of (this.hub.catalogs.get(n.id) || [])) {
+                if (!m || !m.installed || m.family === 'sd15-legacy') continue;
                 if (modalityFilter && m.modality !== modalityFilter) continue;
                 const key = `${m.id}@${n.id}`;
                 if (seen.has(key)) continue;
                 seen.add(key);
-                out.push({
-                    id: m.id,
-                    name: m.name || m.id,
-                    family: m.family,
-                    modality: m.modality,
-                    nodeId: n.id,
-                    nodeLabel: n.label,
-                });
+                out.push({ id: m.id, name: m.name || m.id, family: m.family, modality: m.modality, nodeId: n.id, nodeLabel: this.labelFor(n.id) });
             }
         }
         return out;
     }
 
-    _pickBestModel(modalityFilter) {
-        const list = this._collectInstalledModels(modalityFilter);
+    _collectInstalledModels(mod) { return this.collectInstalledModels(mod); }
+
+    _pickBestModel(modality) {
+        const list = this.collectInstalledModels(modality);
         if (list.length === 0) return null;
-        const prio = modalityFilter === 'audio'
-            ? AUDIO_MODEL_PRIORITY
-            : (modalityFilter === 'text' ? LLM_MODEL_PRIORITY : IMAGE_MODEL_PRIORITY);
-        for (const p of prio) {
-            const hit = list.find((m) => m.id === p);
-            if (hit) return hit.id;
+        for (const p of (MODEL_PRIORITY[modality] || [])) {
+            if (list.some((m) => m.id === p)) return p;
         }
         return list[0].id;
     }
 
-    _syncBestAvailableModels() {
-        for (const node of this.graph.nodes.values()) {
+    /** Points each model parameter at an installed model when its current one is not installed anywhere. */
+    _syncBestAvailableModels(graph = this.graph) {
+        for (const node of graph.nodes.values()) {
             const bp = this.hub.blueprints.get(node.blueprint);
             if (!bp || !node.params || typeof node.params.model !== 'string') continue;
-            const modFilter = bp.modelFilter || (bp.modality === 'audio' ? 'audio' : (bp.modality === 'scene3d' ? 'scene3d' : (bp.modality === 'text' ? 'text' : 'image')));
-            const avail = this._collectInstalledModels(modFilter);
+            const mod = bp.modelFilter || (['audio', 'scene3d', 'text'].includes(bp.modality) ? bp.modality : 'image');
+            const avail = this.collectInstalledModels(mod);
             if (avail.length > 0 && !avail.some((m) => m.id === node.params.model)) {
-                node.params.model = this._pickBestModel(modFilter) || avail[0].id;
+                node.params.model = this._pickBestModel(mod) || avail[0].id;
             }
         }
     }
 
-    _updateEmptyPrompt() {
-        if (this.stageView.stageMode !== 'empty') return;
-        const imgModels = this._collectInstalledModels('image');
-        const audioModels = this._collectInstalledModels('audio');
-        const total = imgModels.length + audioModels.length;
-        if (total > 0) {
-            const names = imgModels.slice(0, 3).map((m) => m.id).join(', ');
-            this.stageView.showEmpty(
-                this.graph.name || 'Ready to Create',
-                `Available models: <b>${names || audioModels[0].id}</b>. Adjust your prompt on the right and click <b>Run</b> (Space).`
-            );
-        } else {
-            this.stageView.showEmpty(
-                'Connect a GPU or Install a Model',
-                'No local AI checkpoints were found on this machine yet. Click <b>Compute &amp; Models</b> to connect your remote GPU server (e.g. Halo) or provision models.'
-            );
-        }
+    /** A machine's name for people: "This machine" or the server's label. */
+    labelFor(nodeId) {
+        if (!nodeId || nodeId === 'local') return 'This machine';
+        const n = this.hub.router.listNodes().find((x) => x.id === nodeId);
+        return n ? n.label : 'a server';
     }
 
-    _pushUndo() {
-        this.undoStack.push(this.graph.toJSON());
-        if (this.undoStack.length > 40) this.undoStack.shift();
-        this.redoStack.length = 0;
+    workspaceStatusLine() {
+        const ws = this.currentWorkspace();
+        if (!ws) return '';
+        const r = workspaceReadiness(ws, this.collectInstalledModels());
+        if (!r.ready) return `Needs ${r.missing.join(' and ')}`;
+        return r.where.length ? `Runs on ${r.where.join(', ')}` : '';
+    }
+
+    _modelsChanged() {
+        this._syncBestAvailableModels();
+        this.inspector.render();
+        if (this.computeDrawer.isOpen()) this.computeDrawer.render(this.hub, this.connections);
+        if (this.stageView.stageMode === 'empty') this._showEmpty();
+        this._renderStatus();
+    }
+
+    // ── Workspaces ───────────────────────────────────────────────────────────
+    openLauncher() {
+        const sessions = new Map();
+        for (const [id, s] of this.sessions) sessions.set(id, { takeCount: s.graph.takes.length });
+        this.launcher.open({ currentId: this.workspaceId, installed: this.collectInstalledModels(), sessions });
+    }
+
+    _newSession(id) {
+        const mod = id === 'voice-speech' ? 'audio' : 'image';
+        const best = id === 'edit-image' ? 'qwen-image-2.1' : this._pickBestModel(mod);
+        const graph = createStarterFlow(id, best);
+        this._syncBestAvailableModels(graph);
+        return {
+            id,
+            graph,
+            outputs: new Map(),
+            shown: null,        // the output on the Stage
+            lastResults: {},
+            lastRoutePlan: {},
+            lastMetrics: {},
+            lookDirty: false,   // a Look slider moved since the last run
+            undo: [],
+            redo: [],
+            projectPath: null,
+        };
+    }
+
+    /** Switches to workspace `id`, keeping the one being left exactly as it was. */
+    openWorkspace(id) {
+        if (!getWorkspace(id)) return;
+        if (this.runs.running) this.runs.cancel();
+        if (!this.sessions.has(id)) this.sessions.set(id, this._newSession(id));
+        this.workspaceId = id;
+        this.session = this.sessions.get(id);
+        this.selectedNodeId = this.graph.stage.primaryNodeId;
+        this.glassBoxNodeId = null;
+        try { localStorage.setItem(LAST_WORKSPACE_KEY, id); } catch (_) {}
+        const ws = this.currentWorkspace();
+        document.getElementById('workspace-title').textContent = ws.title;
+        try {
+            if (typeof bro !== 'undefined' && bro.window && bro.window.setTitle) bro.window.setTitle(`${ws.title} · Overloom`);
+        } catch (_) {}
+        this.flowView.clearStatuses();
+        this._renderAll();
+    }
+
+    /** Back-compat name used by tests and the palette. */
+    loadTemplate(id) {
+        this.sessions.delete(id);
+        this.openWorkspace(id);
+    }
+
+    _renderAll() {
+        this._bindPromptDock();
+        this.inspector.render();
+        this._renderFlow();
+        this.stageView.renderTakes(this.graph, this.session.outputs);
+        if (this.session.shown) this._presentShown();
+        else this._showEmpty();
+        this._renderStatus();
+    }
+
+    _bindPromptDock() {
+        const item = this.graph.promoted.find((p) => p.role === 'prompt');
+        const node = item ? this.graph.getNode(item.nodeId) : null;
+        this.stageView.bindPrompt(node ? { node, key: item.key, label: item.label } : null);
+    }
+
+    _renderFlow() {
+        this.flowView.render(this.graph, this.selectedNodeId, this.lastRoutePlan);
+    }
+
+    /** Models this graph's steps ask for that no connected machine has, and where the rest run. */
+    _graphModelNeeds() {
+        const installed = this.collectInstalledModels();
+        const missing = [];
+        const where = new Set();
+        for (const node of this.graph.nodes.values()) {
+            const bp = this.hub.blueprints.get(node.blueprint);
+            for (const p of (bp && bp.params) || []) {
+                if (p.type !== 'model') continue;
+                const id = node.params[p.key];
+                if (!id) continue;
+                const hits = installed.filter((m) => m.id === id);
+                if (hits.length === 0) missing.push(id);
+                else where.add(hits[0].nodeLabel);
+            }
+        }
+        return { missing, where: [...where] };
+    }
+
+    _showEmpty() {
+        const ws = this.currentWorkspace();
+        const needs = this._graphModelNeeds();
+        const r = workspaceReadiness(ws, this.collectInstalledModels());
+        const connecting = this.connections.summary().status === 'connecting';
+        const actions = [];
+        let sub;
+        if (needs.missing.length === 0) {
+            const where = needs.where.length ? ` It will run on <b>${escapeHtml(needs.where.join(', '))}</b>.` : '';
+            sub = `${escapeHtml(ws.description)}${where}`;
+            if (ws.id === 'edit-image') actions.push({ label: 'Choose a photo…', run: () => this._chooseSourcePhoto() });
+            actions.push({ label: 'Run', primary: ws.id !== 'edit-image', run: () => this.runFlow({ recordTake: true }) });
+        } else if (connecting) {
+            sub = 'Connecting to your GPU server…';
+        } else {
+            const what = r.ready ? needs.missing.join(' and ') : r.missing.join(' and ');
+            sub = `This needs ${escapeHtml(what)}, and no connected machine has it. Connect a GPU server that does, or download one.`;
+            actions.push({ label: 'Servers & Models', primary: true, run: () => this.openCompute() });
+        }
+        this.stageView.showEmpty({ icon: ws.icon, title: ws.title, sub, actions });
+    }
+
+    openCompute() {
+        this.computeDrawer.render(this.hub, this.connections);
+        this.computeDrawer.open();
+    }
+
+    // ── Editing ──────────────────────────────────────────────────────────────
+    _pushUndo(coalesceKey = null) {
+        const now = Date.now();
+        if (coalesceKey && this.lastEdit.key === coalesceKey && now - this.lastEdit.at < COALESCE_MS) {
+            this.lastEdit.at = now;
+            return;
+        }
+        this.lastEdit = { key: coalesceKey, at: now };
+        this.session.undo.push(this.graph.toJSON());
+        if (this.session.undo.length > UNDO_LIMIT) this.session.undo.shift();
+        this.session.redo.length = 0;
+    }
+
+    /** Writes one parameter: undo (typing and dragging coalesce), live Look preview, UI sync. */
+    editParam(node, key, value, { live = false, coalesce = false, fromDock = false } = {}) {
+        this._pushUndo(coalesce ? `${node.id}.${key}` : null);
+        node.params[key] = value;
+        if (!fromDock) this._bindPromptDock();
+        if (key === 'model') this.inspector.subEl.textContent = this.workspaceStatusLine();
+        if (live) this._scheduleLiveRefresh(node);
+    }
+
+    _scheduleLiveRefresh(node) {
+        const bp = this.hub.blueprints.get(node.blueprint);
+        if (!bp || bp.kind === 'model') return;
+        if (!this.session.shown || this.session.shown.source !== 'live') return;
+        this.session.lookDirty = true;
+        if (this.debounceTimer) clearTimeout(this.debounceTimer);
+        this.debounceTimer = setTimeout(() => {
+            this.debounceTimer = null;
+            if (node.blueprint === 'image.gpu_grade') this._presentShown();
+            else this.runFlow({ recordTake: false, quiet: true });
+        }, 30);
     }
 
     undo() {
-        if (this.undoStack.length === 0) { this.toast('Nothing to undo'); return false; }
-        this.redoStack.push(this.graph.toJSON());
-        this.graph = FlowGraph.fromJSON(this.undoStack.pop());
-        this.selectedNodeId = this.graph.stage.primaryNodeId;
-        this.flowView.render(this.graph, this.selectedNodeId, this.lastRoutePlan);
-        this._renderInspector();
-        this.stageView.renderTakes(this.graph, this.takeThumbnails);
-        this.toast('Undid last change');
+        const s = this.session;
+        if (s.undo.length === 0) { this.toast('Nothing to undo'); return false; }
+        s.redo.push(this.graph.toJSON());
+        this._restoreGraphJSON(s.undo.pop());
+        this.toast('Undone');
         return true;
     }
 
     redo() {
-        if (this.redoStack.length === 0) { this.toast('Nothing to redo'); return false; }
-        this.undoStack.push(this.graph.toJSON());
-        this.graph = FlowGraph.fromJSON(this.redoStack.pop());
-        this.selectedNodeId = this.graph.stage.primaryNodeId;
-        this.flowView.render(this.graph, this.selectedNodeId, this.lastRoutePlan);
-        this._renderInspector();
-        this.stageView.renderTakes(this.graph, this.takeThumbnails);
-        this.toast('Redid change');
+        const s = this.session;
+        if (s.redo.length === 0) { this.toast('Nothing to redo'); return false; }
+        s.undo.push(this.graph.toJSON());
+        this._restoreGraphJSON(s.redo.pop());
+        this.toast('Redone');
         return true;
     }
 
-    setLens(lens) {
-        this.lens = lens;
-        this.lensContainer.dataset.lens = lens;
-        document.querySelectorAll('.lens-tab').forEach((b) => {
-            b.classList.toggle('active', b.dataset.lens === lens);
-        });
-        this._renderInspector();
-        if (lens !== 'stage') {
-            this.flowView.render(this.graph, this.selectedNodeId, this.lastRoutePlan);
-        }
+    // ── Runs ─────────────────────────────────────────────────────────────────
+    runFlow({ recordTake = false, takeLabel = null, bypassCache = false, quiet = false } = {}) {
+        return this.runs.run(this.graph, { recordTake, takeLabel, bypassCache, quiet });
     }
 
-    loadTemplate(name) {
+    /** A new seed for every seeded step, then a recorded run. */
+    vary() {
+        if (this.runs.running) return null;
         this._pushUndo();
-        const modFilter = name === 'voice-speech' ? 'audio' : 'image';
-        const best = name === 'edit-image' ? 'qwen-image-2.1' : this._pickBestModel(modFilter);
-        this.graph = createStarterFlow(name, best);
-        this._syncBestAvailableModels();
-        this.selectedNodeId = this.graph.stage.primaryNodeId;
-        this.glassBoxNodeId = null;
-        this.takeThumbnails.clear();
-        this.lastResults = {};
-        this.flowView.clearStatuses();
-        const sel = document.getElementById('template-select');
-        if (sel) sel.value = name;
-        this.stageView.renderTakes(this.graph, this.takeThumbnails);
-        this.stageView.showEmpty(this.graph.name, 'Configure your prompt and model on the right, then click <b>Run</b> (Space).');
-        this._updateEmptyPrompt();
-        this.flowView.render(this.graph, this.selectedNodeId, {});
-        this._renderInspector();
-    }
-
-    saveProject(filePath = null) {
-        try {
-            const saved = saveProjectFile(this.graph, filePath || this.currentProjectPath);
-            this.currentProjectPath = saved;
-            this.toast(`Saved → ${path.basename(saved)}`);
-            return saved;
-        } catch (err) {
-            this.toast(`Save failed: ${err.message}`);
-            return null;
-        }
-    }
-
-    openProject(filePath) {
-        try {
-            this._pushUndo();
-            const loaded = loadProjectFile(filePath);
-            this.graph = loaded.graph;
-            this.currentProjectPath = loaded.path;
-            this.selectedNodeId = this.graph.stage.primaryNodeId;
-            this.flowView.render(this.graph, this.selectedNodeId, {});
-            this._renderInspector();
-            this.stageView.renderTakes(this.graph, this.takeThumbnails);
-            this.toast(`Opened ${path.basename(loaded.path)}`);
-        } catch (err) {
-            this.toast(`Open failed: ${err.message}`);
-        }
-    }
-
-    openCommandPalette() {
-        const cmds = [
-            { group: 'Transport', title: 'Run Flow', shortcut: 'Space', run: () => this.runFlow({ recordTake: true }) },
-            { group: 'Transport', title: 'Fork New Take', shortcut: 'F', run: () => this._forkTake() },
-            { group: 'Explore', title: 'Open Branch & Cull Sweep Explorer', shortcut: '', run: () => this.sweepModal.open() },
-            { group: 'Stage', title: 'Toggle Mask Brush Overlay', shortcut: 'M', run: () => this.stageView.toggleMaskMode() },
-            { group: 'Stage', title: 'Toggle Before / After Compare Wipe', shortcut: 'C', run: () => this.stageView.toggleCompareMode() },
-            { group: 'Lens', title: 'Switch to Stage View', shortcut: '1', run: () => this.setLens('stage') },
-            { group: 'Lens', title: 'Switch to Split View', shortcut: '2', run: () => this.setLens('split') },
-            { group: 'Lens', title: 'Switch to Flow Patchbay', shortcut: '3', run: () => this.setLens('flow') },
-            { group: 'Flow', title: 'Fit Flow Graph to View', shortcut: '', run: () => { this.setLens('flow'); this.flowView.fitToView(); } },
-            { group: 'Compute', title: 'Open Compute Fabric & Models Drawer', shortcut: '', run: () => { this.computeDrawer.render(this.hub); this.computeDrawer.open(); } },
-            { group: 'Project', title: 'Save Project (.overloom.json)', shortcut: 'Ctrl+S', run: () => this.saveProject() },
-            { group: 'Project', title: 'Export PNG with Embedded Provenance', shortcut: '', run: () => this._exportPng() },
-            { group: 'Edit', title: 'Undo', shortcut: 'Ctrl+Z', run: () => this.undo() },
-            { group: 'Edit', title: 'Redo', shortcut: 'Ctrl+Shift+Z', run: () => this.redo() },
-            { group: 'Workspace', title: 'Create Image (Sana / Qwen-Image 2.1 / FLUX)', run: () => this.loadTemplate('create-image') },
-            { group: 'Workspace', title: 'Edit Image (Qwen-Image 2.1)', run: () => this.loadTemplate('edit-image') },
-            { group: 'Workspace', title: 'Voice & Speech (Qwen3-TTS)', run: () => this.loadTemplate('voice-speech') },
-            { group: 'Workspace', title: 'LLM-Directed Image', run: () => this.loadTemplate('llm-directed') },
-            { group: 'Workspace', title: 'Image to 3D (TripoSplat)', run: () => this.loadTemplate('image-to-3d') },
-        ];
-
-        for (const p of listSavedProjects().slice(0, 5)) {
-            cmds.push({ group: 'Recent', title: `Open ${p.name}`, run: () => this.openProject(p.path) });
-        }
-        for (const bp of this.hub.blueprints.values()) {
-            cmds.push({
-                group: 'Add Instrument',
-                title: `${bp.category}: ${bp.title}`,
-                run: () => { this.setLens('flow'); this._addInstrument(bp.id); },
-            });
-        }
-        this.cmdPalette.open(cmds);
-    }
-
-    async runFlow({ recordTake = false, takeLabel = null, bypassCache = false } = {}) {
-        if (this.runningId) await this.hub.cancelRun(this.runningId);
-        const runId = `run_${Date.now().toString(36)}`;
-        this.runningId = runId;
-        this.stageView.setProgress(8, 'RUNNING...');
-
-        try {
-            const res = await this.hub.runFlow(this.graph, { runId, bypassCache });
-            if (res.cancelled) return res;
-
-            for (const portMap of Object.values(this.lastResults || {})) {
-                for (const mv of Object.values(portMap || {})) {
-                    const ten = mv && mv.payload && mv.payload.tensor;
-                    if (ten && typeof ten.dispose === 'function' && !ten.disposed) {
-                        try { ten.dispose(); } catch (_) {}
-                    }
-                }
-            }
-
-            this.lastResults = res.results || {};
-            this.lastRoutePlan = res.routePlan || {};
-            this.lastMetrics = res.metrics || {};
-
-            this.stageView.presentResults(this.graph, this.lastResults, this.lastMetrics, this.lastRoutePlan);
-            this._updateHardwarePill();
-            if (this.lens !== 'stage') {
-                this.flowView.render(this.graph, this.selectedNodeId, this.lastRoutePlan);
-            }
-
-            if (recordTake) {
-                const take = this.graph.recordTake(takeLabel || `Take ${this.graph.takes.length + 1}`, {
-                    metrics: Object.assign({}, this.lastMetrics),
-                });
-                const prim = this._getPrimaryImage();
-                if (prim && prim.rgba) {
-                    this.takeThumbnails.set(take.id, {
-                        rgba: new Uint8Array(prim.rgba),
-                        width: prim.width,
-                        height: prim.height,
-                    });
-                }
-                this.stageView.renderTakes(this.graph, this.takeThumbnails);
-            }
-            return res;
-        } catch (err) {
-            this.stageView.setProgress(0, `ERROR: ${err.message}`);
-            this.toast(err.message);
-            return null;
-        } finally {
-            if (this.runningId === runId) this.runningId = null;
-        }
-    }
-
-    _scheduleGradeRefresh(node) {
-        // Live GPU .bk grade sliders update instantaneously without re-running upstream heavy models!
-        const bp = this.hub.blueprints.get(node.blueprint);
-        if (!bp || bp.kind === 'model') return;
-        if (this.stageView.stageMode === 'empty') return;
-        if (this.debounceTimer) clearTimeout(this.debounceTimer);
-        this.debounceTimer = setTimeout(() => {
-            this.debounceTimer = null;
-            if (node.blueprint === 'image.gpu_grade' && this.lastResults && Object.keys(this.lastResults).length > 0) {
-                this.stageView.presentResults(this.graph, this.lastResults, this.lastMetrics, this.lastRoutePlan);
-            } else {
-                this.runFlow({ recordTake: false });
-            }
-        }, 35);
-    }
-
-    _applyPaintedMask(grid) {
-        this._pushUndo();
-        let maskNode = null;
-        for (const n of this.graph.nodes.values()) {
-            if (n.blueprint === 'mask.shape') { maskNode = n; break; }
-        }
-        if (!maskNode) {
-            maskNode = this.graph.addNode({
-                id: 'stage_mask_1',
-                blueprint: 'mask.shape',
-                title: 'Stage Paint Mask',
-                x: 120, y: 340,
-                params: { width: 512, height: 512, shape: 'radial', radius: 0.45, feather: 0.25, invert: false, paintedGrid: grid },
-            });
-            for (const n of this.graph.nodes.values()) {
-                if (n.blueprint === 'image.composite' || n.blueprint === 'image.sd15_lcm') {
-                    this.graph.addEdge({ fromNode: maskNode.id, fromPort: 'mask', toNode: n.id, toPort: 'mask' }, this.hub.blueprints);
-                    break;
-                }
-            }
-        } else {
-            maskNode.params.paintedGrid = grid;
-        }
-        this.stageView.toggleMaskMode(false);
-        this.flowView.render(this.graph, this.selectedNodeId, this.lastRoutePlan);
-        this.toast('Painted Stage Mask added to Flow');
-    }
-
-    _promoteSweepCandidate(cand) {
-        if (!cand || !cand.snapshot) return;
-        this._pushUndo();
-        const prevTakes = this.graph.takes;
-        this.graph = FlowGraph.fromJSON(cand.snapshot);
-        this.graph.takes = prevTakes;
-        this.selectedNodeId = this.graph.stage.primaryNodeId;
-        this.flowView.render(this.graph, this.selectedNodeId, this.lastRoutePlan);
-        this._renderInspector();
-        this.toast(`Promoted ${cand.label} to Stage`);
-        this.runFlow({ recordTake: true, takeLabel: `Sweep · ${cand.label}` });
-    }
-
-    _forkTake() {
         for (const node of this.graph.nodes.values()) {
-            if (node.params && typeof node.params.seed === 'number') {
-                node.params.seed = (node.params.seed + 1) % 999999;
-            }
+            if (node.params && typeof node.params.seed === 'number') node.params.seed = Math.floor(Math.random() * 999999);
         }
-        this._renderInspector();
-        this.runFlow({ recordTake: true, takeLabel: `Take ${this.graph.takes.length + 1}` });
+        this.inspector.render();
+        return this.runFlow({ recordTake: true });
     }
 
-    _selectTake(takeId) {
-        if (!this.graph.restoreTake(takeId)) return;
-        this.stageView.renderTakes(this.graph, this.takeThumbnails);
-        this._renderInspector();
-        this.flowView.render(this.graph, this.selectedNodeId, this.lastRoutePlan);
-        this.runFlow({ recordTake: false });
-    }
-
-    _getPrimaryImage() {
-        const pid = this.graph.stage.primaryNodeId;
-        const pm = this.lastResults && pid ? this.lastResults[pid] : null;
-        const mv = pm && (pm.image || pm.scene || pm.mask);
-        if (!mv || !mv.payload) return null;
+    _runHost() {
         return {
-            rgba: mv.payload.rgba,
-            width: mv.width || mv.payload.width,
-            height: mv.height || mv.payload.height,
+            labelFor: (id) => this.labelFor(id),
+            toast: (m) => this.toast(m),
+            onStart: (run) => this.stageView.startRun(run),
+            onUpdate: () => this.stageView.updateRun(),
+            onPreview: (preview) => this.stageView.presentPreview(preview),
+            onEnd: () => {
+                this.stageView.endRun();
+                this.runBtn.textContent = 'Run';
+                this.runBtn.classList.remove('running');
+                this._renderStatus();
+            },
+            onCancelled: () => {
+                this.toast('Run cancelled');
+                if (this.session.shown) this._presentShown();
+                else this._showEmpty();
+            },
+            onError: (err, run, nodeId) => {
+                if (nodeId) this.flowView.setNodeStatus(nodeId, { state: 'error' });
+                const node = nodeId ? this.graph.getNode(nodeId) : null;
+                const title = node ? `${node.title} failed` : 'The run failed';
+                this.stageView.showError(title, err && err.message ? err.message : String(err), nodeId);
+                if (this.session.shown) this._presentShown();
+            },
+            onDone: (res, run, opts) => this._onRunDone(res, run, opts),
+            // The Run button turns into Cancel as soon as the run starts, before the panel shows.
+            onBegin: () => { this.stageView.hideError(); this.stageView.setBusy(true); this._renderStatus(); },
         };
     }
 
-    _exportPng() {
-        const img = this._getPrimaryImage();
-        if (!img || !img.rgba) { this.toast('Nothing rendered to export yet'); return; }
-        const outDir = (typeof bro !== 'undefined' && bro.app && bro.app.dataDir)
-            ? path.join(bro.app.dataDir, 'exports')
-            : path.join(os.tmpdir(), 'overloom-exports');
-        fs.mkdirSync(outDir, { recursive: true });
-        const outPath = path.join(outDir, `overloom_${Date.now()}.png`);
-        const prov = this.graph.createProvenance(this.graph.stage.primaryNodeId, {
-            metrics: this.lastMetrics,
-            routePlan: this.lastRoutePlan,
-        });
-        savePngWithProvenance(outPath, img.rgba, img.width, img.height, prov, { comment: 'Generated with Overloom' });
-        this.toast(`Exported PNG → ${path.basename(outPath)}`);
-    }
-
-    _exportWav(audioVal) {
-        if (!audioVal || !audioVal.payload || !audioVal.payload.samples) return;
-        const outDir = (typeof bro !== 'undefined' && bro.app && bro.app.dataDir)
-            ? path.join(bro.app.dataDir, 'exports')
-            : path.join(os.tmpdir(), 'overloom-exports');
-        fs.mkdirSync(outDir, { recursive: true });
-        const outPath = path.join(outDir, `overloom_${Date.now()}.wav`);
-        saveWavFile(outPath, audioVal.payload.samples, audioVal.sampleRate || 24000, 1);
-        this.toast(`Exported WAV → ${path.basename(outPath)}`);
-    }
-
-    _addInstrument(bpId) {
-        const bp = this.hub.blueprints.get(bpId);
-        if (!bp) return;
-        this._pushUndo();
-        const params = {};
-        for (const p of (bp.params || [])) params[p.key] = p.default;
-        const count = this.graph.nodes.size;
-        const node = this.graph.addNode({
-            blueprint: bp.id,
-            title: bp.title,
-            x: 120 + (count % 4) * 240,
-            y: 120 + Math.floor(count / 4) * 180,
-            params,
-            inlineLang: bp.defaultInlineLang || null,
-            inlineSource: bp.defaultInlineSource || null,
-        });
-        this.selectedNodeId = node.id;
-        this.flowView.render(this.graph, this.selectedNodeId, this.lastRoutePlan);
-        this._renderInspector();
-    }
-
-    _deleteInstrument(nodeId) {
-        this._pushUndo();
-        this.graph.removeNode(nodeId);
-        this.selectedNodeId = this.graph.stage.primaryNodeId;
-        this.flowView.render(this.graph, this.selectedNodeId, this.lastRoutePlan);
-        this._renderInspector();
-    }
-
-    _wirePorts(fromNode, fromPort, toNode, toPort) {
-        try {
-            this._pushUndo();
-            this.graph.addEdge({ fromNode, fromPort, toNode, toPort }, this.hub.blueprints);
-            this.flowView.render(this.graph, this.selectedNodeId, this.lastRoutePlan);
-        } catch (err) {
-            this.toast(err.message);
-        }
-    }
-
-    _unwireEdge(edgeId) {
-        this._pushUndo();
-        if (this.graph.removeEdge(edgeId)) {
-            this.flowView.render(this.graph, this.selectedNodeId, this.lastRoutePlan);
-            this.toast('Disconnected wire');
-        }
-    }
-
-    _renderInspector() {
-        this.inspectorBody.innerHTML = '';
-
-        if (this.lens === 'stage' && !this.glassBoxNodeId && this.graph.promoted.length > 0) {
-            this.inspectorTitle.textContent = this.graph.name || 'Controls';
-            for (const item of this.graph.promoted) {
-                const node = this.graph.getNode(item.nodeId);
-                if (!node) continue;
-                const bp = this.hub.blueprints.get(node.blueprint);
-                const pDesc = bp && (bp.params || []).find((p) => p.key === item.key);
-                if (!pDesc) continue;
-                this.inspectorBody.appendChild(this._buildParamControl(node, pDesc, item.label || pDesc.label));
-            }
-            return;
-        }
-
-        const node = this.graph.getNode(this.selectedNodeId);
-        if (!node) {
-            this.inspectorTitle.textContent = 'Inspector';
-            this.inspectorBody.innerHTML = '<div style="color:var(--ink-muted)">Select an instrument in Flow to edit parameters and hardware placement.</div>';
-            return;
-        }
-        const bp = this.hub.blueprints.get(node.blueprint);
-        this.inspectorTitle.textContent = this.glassBoxNodeId === node.id
-            ? `Glass Box · ${node.title}`
-            : node.title;
-
-        const placeWrap = document.createElement('div');
-        placeWrap.className = 'control-group';
-        const nodes = this.hub.router.listNodes();
-        const opts = ['<option value="auto">Auto (Hardware Router)</option>']
-            .concat(nodes.map((n) => `<option value="pin:${n.id}">Pin → ${n.label} (${n.backend})</option>`))
-            .join('');
-        const curVal = node.placement && node.placement.mode === 'pin' && node.placement.nodeId
-            ? `pin:${node.placement.nodeId}`
-            : 'auto';
-        placeWrap.innerHTML = `<div class="control-label"><span>Hardware Placement</span></div><select id="node-place-sel">${opts}</select>`;
-        const sel = placeWrap.querySelector('#node-place-sel');
-        sel.value = curVal;
-        sel.addEventListener('change', () => {
-            this._pushUndo();
-            if (sel.value === 'auto') this.graph.setNodePlacement(node.id, { mode: 'auto' });
-            else this.graph.setNodePlacement(node.id, { mode: 'pin', nodeId: sel.value.slice(4), deviceIndex: 0 });
-            this.flowView.render(this.graph, this.selectedNodeId, this.lastRoutePlan);
-        });
-        this.inspectorBody.appendChild(placeWrap);
-
-        const setPrimBtn = document.createElement('button');
-        setPrimBtn.className = 'btn btn-sm';
-        setPrimBtn.textContent = this.graph.stage.primaryNodeId === node.id ? '★ Primary Stage Output' : 'Set as Primary Stage Output';
-        setPrimBtn.addEventListener('click', () => {
-            this.graph.stage.primaryNodeId = node.id;
-            this.stageView.presentResults(this.graph, this.lastResults, this.lastMetrics, this.lastRoutePlan);
-            this._renderInspector();
-        });
-        this.inspectorBody.appendChild(setPrimBtn);
-
-        if (bp && Array.isArray(bp.params)) {
-            const div = document.createElement('div');
-            div.className = 'section-divider';
-            this.inspectorBody.appendChild(div);
-            for (const pDesc of bp.params) {
-                this.inspectorBody.appendChild(this._buildParamControl(node, pDesc, pDesc.label));
-            }
-        }
-
-        if (node.inlineSource || (bp && bp.defaultInlineSource)) {
-            const div = document.createElement('div');
-            div.className = 'section-divider control-group';
-            div.innerHTML = `
-                <div class="control-label"><span>Glass Box · Live .bk GPU Kernel</span></div>
-                <textarea class="code-editor" id="glassbox-code"></textarea>
-                <div class="bk-diag" id="glassbox-diag"></div>
-                <button class="btn btn-sm btn-primary" id="glassbox-apply">Compile &amp; Apply .bk on GPU</button>
-            `;
-            const ta = div.querySelector('#glassbox-code');
-            const diagEl = div.querySelector('#glassbox-diag');
-            ta.value = node.inlineSource || bp.defaultInlineSource;
-            div.querySelector('#glassbox-apply').addEventListener('click', () => {
-                const src = ta.value;
-                if (typeof bro !== 'undefined' && bro.kernel && bro.kernel.gpu) {
-                    try {
-                        this.stageView.viewport.ensureGradeKernel(src);
-                        diagEl.textContent = '';
-                        diagEl.classList.remove('visible');
-                    } catch (err) {
-                        diagEl.textContent = String(err.message || err);
-                        diagEl.classList.add('visible');
-                        this.toast('.bk compile error — see diagnostics');
-                        return;
-                    }
+    _disposeResults(results) {
+        for (const portMap of Object.values(results || {})) {
+            for (const mv of Object.values(portMap || {})) {
+                const ten = mv && mv.payload && mv.payload.tensor;
+                if (ten && typeof ten.dispose === 'function' && !ten.disposed) {
+                    try { ten.dispose(); } catch (_) {}
                 }
-                this._pushUndo();
-                node.inlineSource = src;
-                this.stageView.presentResults(this.graph, this.lastResults, this.lastMetrics, this.lastRoutePlan);
-                this.toast('Compiled & applied .bk GPU kernel live');
-            });
-            this.inspectorBody.appendChild(div);
+            }
         }
     }
 
-    _buildParamControl(node, pDesc, label) {
-        const wrap = document.createElement('div');
-        wrap.className = 'control-group';
-        const val = node.params[pDesc.key] !== undefined ? node.params[pDesc.key] : pDesc.default;
+    /** The machine the run's heavy work ran on, for labels. */
+    _whereFor(routePlan) {
+        for (const [nid, r] of Object.entries(routePlan || {})) {
+            const node = this.graph.getNode(nid);
+            const bp = node && this.hub.blueprints.get(node.blueprint);
+            if (bp && bp.kind === 'model') return this.labelFor(r.nodeId);
+        }
+        const first = Object.values(routePlan || {})[0];
+        return first ? this.labelFor(first.nodeId) : 'This machine';
+    }
 
-        if (pDesc.type === 'model') {
-            const modFilter = pDesc.modalityFilter || null;
-            const installed = this._collectInstalledModels(modFilter);
-            if (installed.length > 0) {
-                const hasCur = installed.some((m) => m.id === val);
-                const optsHtml = (hasCur ? '' : `<option value="${val}">${val} (not installed)</option>`)
-                    + installed.map((m) => `<option value="${m.id}">${m.id} · ${m.nodeLabel}</option>`).join('');
-                wrap.innerHTML = `<div class="control-label"><span>${label}</span></div><select>${optsHtml}</select>`;
-                const sel = wrap.querySelector('select');
-                sel.value = String(val);
-                sel.addEventListener('change', () => {
-                    this._pushUndo();
-                    node.params[pDesc.key] = sel.value;
+    _onRunDone(res, run, opts) {
+        const s = this.session;
+        this._disposeResults(s.lastResults);
+        s.lastResults = res.results || {};
+        s.lastRoutePlan = res.routePlan || {};
+        s.lastMetrics = res.metrics || {};
+        s.lookDirty = false;
+        // The time shown is the wall time the user waited, not the server's own count.
+        s.lastMetrics.totalElapsedMs = Date.now() - run.startedAt;
+        const where = this._whereFor(s.lastRoutePlan);
+        const output = captureOutput(this.graph, s.lastResults, { metrics: s.lastMetrics, where });
+        if (output) {
+            s.shown = { source: 'live', output };
+            if (opts.recordTake) {
+                const take = this.graph.recordTake(opts.takeLabel || `Take ${this.graph.takes.length + 1}`, {
+                    metrics: Object.assign({}, s.lastMetrics),
                 });
-                return wrap;
+                s.outputs.set(take.id, output);
+                this.stageView.renderTakes(this.graph, s.outputs);
             }
-            // Fallback text input when no models are discovered yet
-            wrap.innerHTML = `<div class="control-label"><span>${label}</span></div><input type="text" value="${String(val || '')}" />`;
-            const inp = wrap.querySelector('input');
-            inp.addEventListener('change', () => {
-                this._pushUndo();
-                node.params[pDesc.key] = inp.value;
-            });
-            return wrap;
+            this._presentShown();
         }
+        if (this.lens !== 'stage') this._renderFlow();
+        const elapsed = Date.now() - run.startedAt;
+        if (elapsed > 15000 && typeof document !== 'undefined' && typeof document.hasFocus === 'function' && !document.hasFocus()) {
+            try { bro.window.notify('Overloom', `${this.currentWorkspace().title} finished in ${formatDuration(elapsed)}`); } catch (_) {}
+        }
+    }
 
-        if (pDesc.type === 'range') {
-            wrap.innerHTML = `
-                <div class="control-label"><span>${label}</span><span class="control-val">${val}</span></div>
-                <input type="range" min="${pDesc.min}" max="${pDesc.max}" step="${pDesc.step}" value="${val}" />
-            `;
-            const inp = wrap.querySelector('input');
-            const valEl = wrap.querySelector('.control-val');
-            inp.addEventListener('input', () => {
-                const v = parseFloat(inp.value);
-                node.params[pDesc.key] = v;
-                valEl.textContent = v;
-                this._scheduleGradeRefresh(node);
-            });
-        } else if (pDesc.type === 'select') {
-            const opts = (pDesc.options || []).map((o) => `<option value="${o}">${o}</option>`).join('');
-            wrap.innerHTML = `<div class="control-label"><span>${label}</span></div><select>${opts}</select>`;
-            const sel = wrap.querySelector('select');
-            sel.value = String(val);
-            sel.addEventListener('change', () => {
-                this._pushUndo();
-                node.params[pDesc.key] = sel.value;
-                this._scheduleGradeRefresh(node);
-            });
-        } else if (pDesc.type === 'textarea') {
-            wrap.innerHTML = `<div class="control-label"><span>${label}</span></div><textarea></textarea>`;
-            const ta = wrap.querySelector('textarea');
-            ta.value = String(val || '');
-            ta.addEventListener('input', () => {
-                node.params[pDesc.key] = ta.value;
-            });
-        } else if (pDesc.type === 'boolean') {
-            wrap.innerHTML = `<label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" ${val ? 'checked' : ''} /><span>${label}</span></label>`;
-            const cb = wrap.querySelector('input');
-            cb.addEventListener('change', () => {
-                this._pushUndo();
-                node.params[pDesc.key] = cb.checked;
-                this._scheduleGradeRefresh(node);
-            });
-        } else if (pDesc.type === 'number') {
-            wrap.innerHTML = `<div class="control-label"><span>${label}</span></div><input type="number" min="${pDesc.min ?? ''}" max="${pDesc.max ?? ''}" step="${pDesc.step ?? 1}" value="${val}" />`;
-            const inp = wrap.querySelector('input');
-            inp.addEventListener('change', () => {
-                this._pushUndo();
-                node.params[pDesc.key] = parseFloat(inp.value);
-            });
+    /** Shows the session's current output: live results (GPU, live Look) or a stored Take. */
+    _presentShown() {
+        const s = this.session;
+        const shown = s.shown;
+        if (!shown) return;
+        const out = shown.output;
+        const ms = out.metrics && out.metrics.totalElapsedMs != null ? formatDuration(out.metrics.totalElapsedMs) : '';
+        if (out.kind === 'audio') {
+            const a = out.audio;
+            const meta = `${((a.sampleRate || 24000) / 1000).toFixed(1)} kHz · ${Number(a.durationSec || 0).toFixed(1)} s`;
+            this.stageView.presentAudio(a, { meta, chips: [ms, out.where] });
+            return;
+        }
+        if (out.kind === 'scene3d') {
+            const pts = out.scene.splatCount ? `${Number(out.scene.splatCount).toLocaleString()} points` : '';
+            this.stageView.presentScene(out.scene, { chips: [pts, ms, out.where] });
+            return;
+        }
+        let source = out.image;
+        let liveGrade = null;
+        if (shown.source === 'live') {
+            const graph = this.graph;
+            const pid = graph.stage.primaryNodeId;
+            const mv = primaryValue(graph, s.lastResults);
+            const node = pid ? graph.getNode(pid) : null;
+            const before = pid ? upstreamImage(graph, s.lastResults, pid) : null;
+            const beforeUsable = before && before.payload &&
+                ((before.payload.tensor && !before.payload.tensor.disposed) || before.payload.rgba instanceof Uint8Array);
+            if (node && node.blueprint === 'image.gpu_grade' && node.inlineSource && beforeUsable) {
+                source = before;
+                liveGrade = Object.assign({ bkSource: node.inlineSource }, node.params);
+            } else if (mv) {
+                source = mv;
+            }
+        }
+        this.stageView.presentImage(source, {
+            liveGrade,
+            before: out.before,
+            chips: [`${out.image.width} × ${out.image.height}`, ms, out.where],
+        });
+    }
+
+    _selectTake(takeId) {
+        if (this.runs.running) { this.toast('Wait for the run to finish, or cancel it first'); return; }
+        if (!this.graph.restoreTake(takeId)) return;
+        const out = this.session.outputs.get(takeId);
+        this.stageView.renderTakes(this.graph, this.session.outputs);
+        this._bindPromptDock();
+        this.inspector.render();
+        this._renderFlow();
+        if (out) {
+            this.session.shown = { source: 'take', output: out };
+            this._presentShown();
         } else {
-            wrap.innerHTML = `<div class="control-label"><span>${label}</span></div><input type="text" value="${String(val || '')}" />`;
-            const inp = wrap.querySelector('input');
-            inp.addEventListener('change', () => {
-                this._pushUndo();
-                node.params[pDesc.key] = inp.value;
-            });
+            this.runFlow({ recordTake: false });
         }
-        return wrap;
     }
 
-    _updateHardwarePill() {
-        const nodes = this.hub.router.listNodes();
-        const local = nodes.find((n) => n.id === 'local') || nodes[0];
-        if (!local) return;
-        const d0 = local.devices && local.devices[0];
-        const memLabel = d0
-            ? (d0.currentBytes > 0 ? formatBytes(d0.currentBytes) : `${formatBytes(d0.peakBytes)}`)
-            : '0 B';
-        const remoteCount = nodes.filter((n) => n.kind === 'remote').length;
-        this.hwPillText.textContent = `${local.backend.toUpperCase()} · ${memLabel}${remoteCount ? ` + ${remoteCount} remote` : ''}`;
-    }
-
-    _bindKeyboard() {
-        window.addEventListener('keydown', (e) => {
-            const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
-            const editing = tag === 'input' || tag === 'textarea' || tag === 'select';
-            const mod = e.ctrlKey || e.metaKey;
-
-            if (mod && e.key.toLowerCase() === 'k') {
-                e.preventDefault();
-                if (this.cmdPalette.isOpen()) this.cmdPalette.close();
-                else this.openCommandPalette();
-                return;
-            }
-            if (mod && e.key.toLowerCase() === 's') {
-                e.preventDefault();
-                this.saveProject();
-                return;
-            }
-            if (mod && !editing && e.key.toLowerCase() === 'z') {
-                e.preventDefault();
-                if (e.shiftKey) this.redo();
-                else this.undo();
-                return;
-            }
-            if (e.key === 'Escape') {
-                this.cmdPalette.close();
-                this.sweepModal.close();
-                this.computeDrawer.close();
-                return;
-            }
-            if (editing) return;
-            if (e.key === '1') this.setLens('stage');
-            else if (e.key === '2') this.setLens('split');
-            else if (e.key === '3') this.setLens('flow');
-            else if (e.key.toLowerCase() === 'm') this.stageView.toggleMaskMode();
-            else if (e.key.toLowerCase() === 'c') this.stageView.toggleCompareMode();
-            else if (e.key.toLowerCase() === 'f') this._forkTake();
-            else if (e.key === ' ') { e.preventDefault(); this.runFlow({ recordTake: true }); }
+    _deleteTake(takeId) {
+        const g = this.graph;
+        const idx = g.takes.findIndex((t) => t.id === takeId);
+        if (idx < 0) return;
+        const removed = g.takes.splice(idx, 1)[0];
+        const out = this.session.outputs.get(takeId);
+        this.session.outputs.delete(takeId);
+        if (g.activeTakeId === takeId) g.activeTakeId = g.takes.length ? g.takes[g.takes.length - 1].id : null;
+        this.stageView.renderTakes(g, this.session.outputs);
+        this.toast(`Removed ${removed.label}`, {
+            action: {
+                label: 'Undo',
+                run: () => {
+                    g.takes.splice(idx, 0, removed);
+                    if (out) this.session.outputs.set(takeId, out);
+                    this.stageView.renderTakes(g, this.session.outputs);
+                },
+            },
         });
     }
 
-    _bindGlobalDrop() {
-        document.addEventListener('dragover', (e) => e.preventDefault());
-        document.addEventListener('drop', async (e) => {
-            e.preventDefault();
-            const files = e.dataTransfer && e.dataTransfer.files;
-            if (!files || files.length === 0) return;
-            const file = files[0];
-            const lower = file.name.toLowerCase();
-            try {
-                if (lower.endsWith('.overloom.json') || lower.endsWith('.json')) {
-                    const text = await file.text();
-                    this._pushUndo();
-                    const parsed = JSON.parse(text);
-                    this.graph = FlowGraph.fromJSON(parsed.graph || parsed);
-                    this.selectedNodeId = this.graph.stage.primaryNodeId;
-                    this.flowView.render(this.graph, this.selectedNodeId, {});
-                    this._renderInspector();
-                    this.toast(`Loaded project ${file.name}`);
-                    return;
-                }
-                if (lower.endsWith('.png')) {
-                    const bytes = new Uint8Array(await file.arrayBuffer());
-                    const info = readPngProvenance(bytes);
-                    if (info.graph) {
-                        this._pushUndo();
-                        this.graph = info.graph;
-                        this.selectedNodeId = this.graph.stage.primaryNodeId;
-                        this.flowView.render(this.graph, this.selectedNodeId, {});
-                        this._renderInspector();
-                        this.toast(`Imported ${info.format} flow from ${file.name}`);
-                    } else if (file.path) {
-                        // Dropped plain image -> load it into Edit Image workspace!
-                        this.loadTemplate('edit-image');
-                        const loadNode = this.graph.getNode('load_1');
-                        if (loadNode) loadNode.params.path = file.path;
-                        this._renderInspector();
-                        this.toast(`Loaded ${file.name} into Edit Image (Qwen-Image 2.1)`);
-                    }
-                }
-            } catch (err) {
-                this.toast(`Drop import error: ${err.message}`);
+    async exportCurrent() {
+        const s = this.session;
+        if (!s.shown) { this.toast('Nothing to export yet. Run first.'); return null; }
+        try {
+            // A Look slider moved after the run: render the final pixels before saving them.
+            if (s.shown.source === 'live' && s.lookDirty && s.shown.output.kind === 'image') {
+                await this.runFlow({ recordTake: false, quiet: true });
             }
-        });
+            const promptItem = this.graph.promoted.find((p) => p.role === 'prompt');
+            const promptNode = promptItem ? this.graph.getNode(promptItem.nodeId) : null;
+            const res = await exportOutput(this.session.shown.output, {
+                graph: this.graph,
+                promptText: promptNode ? promptNode.params[promptItem.key] : '',
+                metrics: s.lastMetrics,
+                routePlan: s.lastRoutePlan,
+                savePly: (p) => this.stageView.splat.savePly(p),
+            });
+            if (!res) return null;
+            const name = res.path.split(/[\\/]/).pop();
+            this.toast(`Saved ${name}`, { kind: 'ok', action: res.reveal ? { label: 'Show in folder', run: res.reveal } : null });
+            return res.path;
+        } catch (err) {
+            this.toast(`Export failed: ${err.message}`, { kind: 'bad' });
+            return null;
+        }
     }
 
-    toast(msg) {
-        this.toastEl.textContent = msg;
-        this.toastEl.classList.add('visible');
-        if (this._toastTimer) clearTimeout(this._toastTimer);
-        this._toastTimer = setTimeout(() => this.toastEl.classList.remove('visible'), 3200);
+    // ── Connections & status ─────────────────────────────────────────────────
+    _onConnectionsChanged() {
+        for (const r of this.connections.list()) {
+            const prev = this.prevServerStatus.get(r.url);
+            if (prev !== r.status) {
+                const name = r.node ? r.node.label : hostOf(r.url);
+                if (r.status === 'connected' && prev) this.toast(`Connected to ${name}`, { kind: 'ok' });
+                if (prev === 'connected' && r.status !== 'connected' && r.status !== 'disconnected') {
+                    this.toast(`Lost ${hostOf(r.url)}. Reconnecting…`, { kind: 'bad' });
+                }
+                this.prevServerStatus.set(r.url, r.status);
+            }
+        }
+        this._modelsChanged();
+    }
+
+    _renderStatus() {
+        const dot = document.getElementById('status-dot');
+        const text = document.getElementById('status-text');
+        const run = this.runs ? this.runs.current : null;
+        this.runBtn.textContent = run ? 'Cancel' : 'Run';
+        this.runBtn.classList.toggle('running', Boolean(run));
+        const sum = this.connections.summary();
+        const set = (cls, htmlText) => { dot.className = `status-dot ${cls}`; text.innerHTML = htmlText; };
+        if (run) {
+            set('busy', `Running on <b>${escapeHtml(run.where || 'this machine')}</b>`);
+            return;
+        }
+        if (sum.connected.length > 0) {
+            const node = sum.connected[0].node;
+            const gpu = node && node.devices && node.devices[0] ? node.devices[0].name : '';
+            const more = sum.connected.length > 1 ? ` +${sum.connected.length - 1}` : '';
+            set('ok', `<b>${escapeHtml(node ? node.label : hostOf(sum.connected[0].url))}</b>${gpu ? ` · ${escapeHtml(gpu)}` : ''}${more}`);
+            return;
+        }
+        if (sum.status === 'connecting') {
+            const r = sum.rows.find((x) => x.status === 'connecting' || x.status === 'reconnecting');
+            set('warn', `Connecting to ${escapeHtml(hostOf(r.url))}…`);
+            return;
+        }
+        if (sum.status === 'failed') {
+            const r = sum.rows.find((x) => x.status === 'failed');
+            set('bad', `${escapeHtml(hostOf(r.url))} not reachable${r.retryInMs ? ' · retrying' : ''}`);
+            return;
+        }
+        const local = this.hub.router.listNodes().find((n) => n.id === 'local');
+        const gpu = local && local.devices && local.devices[0] ? local.devices[0].name : '';
+        const hasModels = this.collectInstalledModels().some((m) => m.nodeId === 'local');
+        set(hasModels ? 'ok' : '', hasModels
+            ? `<b>This machine</b>${gpu ? ` · ${escapeHtml(gpu)}` : ''}`
+            : 'No GPU server · <b>Connect</b>');
+    }
+
+    toast(msg, opts = {}) {
+        return this.toasts.show(msg, opts);
     }
 }
+
+function hostOf(url) {
+    const m = /^wss?:\/\/([^/:]+)/.exec(String(url || ''));
+    return m ? m[1] : String(url || '');
+}
+
+installCommands(OverloomApp, { WORKSPACES });
 
 window.addEventListener('DOMContentLoaded', () => {
     const app = new OverloomApp();
@@ -954,3 +701,5 @@ window.addEventListener('DOMContentLoaded', () => {
         console.error('[overloom] boot failed:', err);
     });
 });
+
+module.exports = { OverloomApp };

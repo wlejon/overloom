@@ -1,0 +1,93 @@
+/* Overloom Studio — Flow patchbay. */
+.flow-toolbar {
+    height: 40px;
+    flex: 0 0 40px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 10px;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border);
+    gap: 8px;
+    overflow: hidden;
+}
+.flow-toolbar .template-select {
+    width: 220px;
+    background: var(--bg-elevated);
+    padding: 5px 8px;
+}
+#flow-hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.zoom-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: 6px;
+    padding-left: 8px;
+    border-left: 1px solid var(--border);
+}
+
+.flow-canvas-wrap {
+    flex: 1 1 auto;
+    position: relative;
+    overflow: hidden;
+    background-color: #0b0d12;
+    background-image: radial-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px);
+    background-size: 22px 22px;
+}
+.flow-wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.flow-nodes-layer { position: absolute; inset: 0; transform-origin: 0 0; }
+
+.flow-node {
+    position: absolute;
+    width: 220px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    border-radius: 9px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+    overflow: hidden;
+}
+.flow-node.selected {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent), 0 12px 32px rgba(245, 158, 11, 0.16);
+}
+.flow-node.running {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.35), 0 12px 30px rgba(245, 158, 11, 0.22);
+}
+.flow-node.cached { border-color: rgba(56, 189, 248, 0.55); }
+.flow-node.error { border-color: var(--rose); box-shadow: 0 0 0 2px rgba(251, 113, 133, 0.35); }
+.flow-node-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 7px 9px;
+    background: var(--bg-card);
+    border-bottom: 1px solid var(--border);
+    cursor: grab;
+    gap: 6px;
+}
+.flow-node-title { font-size: 12px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.flow-node-route {
+    font-size: 10.5px;
+    color: var(--ink-muted);
+    padding: 3px 9px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+    display: flex;
+    justify-content: space-between;
+}
+.flow-ports { display: flex; justify-content: space-between; padding: 7px 6px; gap: 8px; }
+.port-col { display: flex; flex-direction: column; gap: 5px; }
+.port-col.out { align-items: flex-end; }
+.port-item {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--ink-dim);
+    cursor: pointer;
+    padding: 1px 3px;
+    border-radius: 4px;
+}
+.port-item:hover { background: var(--bg-hover); color: var(--ink); }
+.port-dot { width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid #0b0c10; flex: 0 0 9px; }
+.port-item.pending-wire { outline: 1px solid var(--accent); color: var(--ink); }

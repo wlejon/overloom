@@ -307,7 +307,7 @@ const DIT_PIXART_BLUEPRINT = {
         const t5Name = String(ctx.params.t5Model || 't5-xxl');
         const modelDir = ctx.store ? ctx.store.find(modelName) : null;
         if (!modelDir) {
-            throw new Error(`PixArt-Sigma weights '${modelName}' not installed. Open Compute & Models to auto-provision.`);
+            throw new Error(`PixArt-Sigma weights '${modelName}' is not on this machine or any connected server. Download it or add a server in Servers & Models.`);
         }
         const t5Dir = ctx.store ? ctx.store.find(t5Name) : null;
 

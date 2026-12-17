@@ -1,0 +1,231 @@
+// Overloom Studio — Inspector controls: one builder per parameter type.
+// `ctx` supplies what a control needs from the app:
+//   edit(node, key, value, { live, coalesce })  write a value (with undo), live = instant preview
+//   installedModels(modality) -> [{ id, name, nodeId, nodeLabel }]
+
+'use strict';
+
+const path = require('path');
+const { escapeHtml } = require('../ui_util.js');
+
+function labelRow(label, extra = '') {
+    return `<div class="control-label"><span>${escapeHtml(label)}</span>${extra}</div>`;
+}
+
+function hintHtml(hint) {
+    return hint ? `<div class="control-hint">${escapeHtml(hint)}</div>` : '';
+}
+
+function resolutionLabel(opt) {
+    const m = /^(\d+)x(\d+)$/.exec(String(opt));
+    if (!m) return String(opt);
+    const w = Number(m[1]);
+    const h = Number(m[2]);
+    const shape = w === h ? 'square' : (w > h ? 'wide' : 'tall');
+    return `${w} × ${h} · ${shape}`;
+}
+
+function formatNum(v, step) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return String(v);
+    const frac = String(step).split('.')[1];
+    const decimals = step && step < 1 ? Math.min(3, frac ? frac.length : 2) : 0;
+    return n.toFixed(decimals);
+}
+
+function buildControl(node, pDesc, opts, ctx) {
+    const label = opts.label || pDesc.label;
+    const hint = opts.hint || pDesc.hint || '';
+    const val = node.params[pDesc.key] !== undefined ? node.params[pDesc.key] : pDesc.default;
+    const wrap = document.createElement('div');
+    wrap.className = 'control-group';
+    wrap.dataset.param = `${node.id}.${pDesc.key}`;
+
+    if (opts.role === 'source') return sourceControl(wrap, node, pDesc, label, hint, val, ctx);
+    if (pDesc.type === 'model') return modelControl(wrap, node, pDesc, label, hint, val, ctx);
+    if (pDesc.key === 'seed') return seedControl(wrap, node, pDesc, label, hint, val, ctx);
+
+    const isNumeric = pDesc.type === 'range' ||
+        (pDesc.type === 'number' && Number.isFinite(pDesc.min) && Number.isFinite(pDesc.max) && pDesc.max - pDesc.min <= 1000);
+    if (isNumeric) return sliderControl(wrap, node, pDesc, label, hint, val, ctx);
+
+    if (pDesc.type === 'select') return selectControl(wrap, node, pDesc, label, hint, val, ctx);
+
+    if (pDesc.type === 'boolean') {
+        wrap.innerHTML = `<label class="check-row"><input type="checkbox" ${val ? 'checked' : ''} /><span>${escapeHtml(label)}</span></label>${hintHtml(hint)}`;
+        const cb = wrap.querySelector('input');
+        cb.addEventListener('change', () => ctx.edit(node, pDesc.key, cb.checked, { live: true }));
+        return wrap;
+    }
+
+    if (pDesc.type === 'textarea') {
+        wrap.innerHTML = `${labelRow(label)}<textarea rows="3"></textarea>${hintHtml(hint)}`;
+        const ta = wrap.querySelector('textarea');
+        ta.value = String(val || '');
+        ta.addEventListener('input', () => ctx.edit(node, pDesc.key, ta.value, { coalesce: true }));
+        return wrap;
+    }
+
+    if (pDesc.type === 'number') {
+        wrap.innerHTML = `${labelRow(label)}<input type="number" step="${pDesc.step ?? 1}" />${hintHtml(hint)}`;
+        const inp = wrap.querySelector('input');
+        inp.value = String(val);
+        inp.addEventListener('change', () => ctx.edit(node, pDesc.key, parseFloat(inp.value), {}));
+        return wrap;
+    }
+
+    wrap.innerHTML = `${labelRow(label)}<input type="text" />${hintHtml(hint)}`;
+    const inp = wrap.querySelector('input');
+    inp.value = String(val || '');
+    inp.addEventListener('input', () => ctx.edit(node, pDesc.key, inp.value, { coalesce: true }));
+    return wrap;
+}
+
+function sliderControl(wrap, node, pDesc, label, hint, val, ctx) {
+    const step = pDesc.step ?? 1;
+    wrap.innerHTML = `
+        ${labelRow(label)}
+        <div class="slider-row">
+            <input type="range" min="${pDesc.min}" max="${pDesc.max}" step="${step}" />
+            <input type="number" min="${pDesc.min}" max="${pDesc.max}" step="${step}" />
+        </div>
+        ${hintHtml(hint)}
+    `;
+    const range = wrap.querySelector('input[type="range"]');
+    const num = wrap.querySelector('input[type="number"]');
+    range.value = String(val);
+    num.value = formatNum(val, step);
+    const live = pDesc.type === 'range';
+    range.addEventListener('input', () => {
+        const v = parseFloat(range.value);
+        num.value = formatNum(v, step);
+        ctx.edit(node, pDesc.key, v, { live, coalesce: true });
+    });
+    num.addEventListener('change', () => {
+        let v = parseFloat(num.value);
+        if (!Number.isFinite(v)) v = pDesc.default;
+        v = Math.max(pDesc.min, Math.min(pDesc.max, v));
+        range.value = String(v);
+        num.value = formatNum(v, step);
+        ctx.edit(node, pDesc.key, v, { live });
+    });
+    return wrap;
+}
+
+function selectControl(wrap, node, pDesc, label, hint, val, ctx) {
+    const options = pDesc.options || [];
+    const nameOf = (o) => (pDesc.optionLabels && pDesc.optionLabels[o]) || (pDesc.key === 'resolution' ? resolutionLabel(o) : String(o));
+    const shortEnough = options.length <= 4 && options.every((o) => nameOf(o).length <= 16);
+    if (shortEnough) {
+        wrap.innerHTML = `${labelRow(label)}<div class="seg"></div>${hintHtml(hint)}`;
+        const seg = wrap.querySelector('.seg');
+        for (const o of options) {
+            const b = document.createElement('button');
+            b.className = 'seg-btn' + (String(o) === String(val) ? ' active' : '');
+            b.textContent = nameOf(o);
+            b.addEventListener('click', () => {
+                seg.querySelectorAll('.seg-btn').forEach((x) => x.classList.toggle('active', x === b));
+                ctx.edit(node, pDesc.key, o, { live: true });
+            });
+            seg.appendChild(b);
+        }
+        return wrap;
+    }
+    const optsHtml = options.map((o) => `<option value="${escapeHtml(o)}">${escapeHtml(nameOf(o))}</option>`).join('');
+    wrap.innerHTML = `${labelRow(label)}<select>${optsHtml}</select>${hintHtml(hint)}`;
+    const sel = wrap.querySelector('select');
+    sel.value = String(val);
+    sel.addEventListener('change', () => ctx.edit(node, pDesc.key, sel.value, { live: true }));
+    return wrap;
+}
+
+function seedControl(wrap, node, pDesc, label, hint, val, ctx) {
+    wrap.innerHTML = `
+        ${labelRow(label)}
+        <div class="control-row">
+            <input type="number" min="0" step="1" />
+            <button class="btn" title="Pick a new random seed">Shuffle</button>
+        </div>
+        ${hintHtml(hint || 'The same seed and settings give the same result. Change it for a different take.')}
+    `;
+    const inp = wrap.querySelector('input');
+    inp.value = String(val);
+    inp.addEventListener('change', () => ctx.edit(node, pDesc.key, Math.max(0, Math.round(parseFloat(inp.value) || 0)), {}));
+    wrap.querySelector('button').addEventListener('click', () => {
+        const s = Math.floor(Math.random() * 999999);
+        inp.value = String(s);
+        ctx.edit(node, pDesc.key, s, {});
+    });
+    return wrap;
+}
+
+function modelControl(wrap, node, pDesc, label, hint, val, ctx) {
+    const installed = ctx.installedModels(pDesc.modalityFilter || null);
+    // One entry per model id; list every machine that has it.
+    const byId = new Map();
+    for (const m of installed) {
+        if (!byId.has(m.id)) byId.set(m.id, { id: m.id, name: m.name || m.id, where: [] });
+        byId.get(m.id).where.push(m.nodeLabel);
+    }
+    const models = Array.from(byId.values());
+    wrap.innerHTML = `${labelRow(label)}<div class="model-list"></div>${hintHtml(hint)}`;
+    const list = wrap.querySelector('.model-list');
+    if (!byId.has(val)) {
+        const miss = document.createElement('div');
+        miss.className = 'model-option missing active';
+        miss.innerHTML = `<span class="model-option-name">${escapeHtml(val || 'None')}</span><span class="model-option-where">not on a connected machine</span>`;
+        list.appendChild(miss);
+    }
+    if (models.length > 6) {
+        const sel = document.createElement('select');
+        sel.innerHTML = models.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.name)} · ${escapeHtml(m.where.join(', '))}</option>`).join('');
+        sel.value = String(val);
+        sel.addEventListener('change', () => ctx.edit(node, pDesc.key, sel.value, {}));
+        list.appendChild(sel);
+        return wrap;
+    }
+    for (const m of models) {
+        const opt = document.createElement('div');
+        opt.className = 'model-option' + (m.id === val ? ' active' : '');
+        opt.innerHTML = `<span class="model-option-name">${escapeHtml(m.name)}</span><span class="model-option-where">${escapeHtml(m.where.join(', '))}</span>`;
+        opt.addEventListener('click', () => {
+            list.querySelectorAll('.model-option').forEach((x) => x.classList.toggle('active', x === opt));
+            ctx.edit(node, pDesc.key, m.id, {});
+        });
+        list.appendChild(opt);
+    }
+    if (models.length === 0) {
+        const none = document.createElement('div');
+        none.className = 'control-hint';
+        none.textContent = 'No model of this kind on any connected machine. Open Servers & Models to connect one.';
+        list.appendChild(none);
+    }
+    return wrap;
+}
+
+function sourceControl(wrap, node, pDesc, label, hint, val, ctx) {
+    const name = val ? path.basename(String(val)) : 'No photo chosen';
+    wrap.innerHTML = `
+        ${labelRow(label)}
+        <div class="control-row">
+            <input type="text" readonly />
+            <button class="btn">Choose…</button>
+        </div>
+        ${hintHtml(hint || 'Or drop an image file anywhere on the window.')}
+    `;
+    const inp = wrap.querySelector('input');
+    inp.value = name;
+    inp.title = String(val || '');
+    wrap.querySelector('button').addEventListener('click', () => {
+        if (typeof showOpenFileDialog !== 'function') return;
+        const files = showOpenFileDialog('Images|png;jpg;jpeg;webp;bmp');
+        if (files && files.length) {
+            inp.value = path.basename(files[0]);
+            inp.title = files[0];
+            ctx.edit(node, pDesc.key, files[0], {});
+        }
+    });
+    return wrap;
+}
+
+module.exports = { buildControl, resolutionLabel };

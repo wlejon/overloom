@@ -1,443 +1,405 @@
-// Overloom Studio — Clean, Uncluttered, Modality-Native Stage.
-// Shows ONLY what you are creating:
-//   - Image Stage: full GPU viewport ('kernel' canvas + live .bk grade), Mask Brush, Compare Wipe, Sweep
-//   - Voice / Audio Stage: large waveform deck, Play/Stop, Export WAV, script readout
-//   - 3D Splat Stage: subject + TripoSplat Gaussian cloud stats & .ply path
-//   - Clean Empty State when no output has been generated yet (zero jarring error banners on boot)
+// Overloom Studio — the Stage: shows what the workspace makes, as large as the window allows.
+//   image   fitted to the Stage, wheel to zoom about the cursor, drag to pan, double-click
+//           for fit / 1:1; mask brush, compare wipe and Sweep in the floating toolbar
+//   scene3d an orbitable Gaussian-splat model with the picture it came from as an inset
+//   audio   the audio deck (waveform, seek, play)
+// plus the empty state, live run progress, a persistent error card, the prompt dock and Takes.
 
 'use strict';
 
-const { GpuViewport, drawRgbaTo2DCanvas, drawWaveform } = require('../gpu_viewport.js');
-const { StudioAudioPlayer } = require('../audio_player.js');
+const { GpuViewport } = require('../gpu_viewport.js');
+const { drawRgbaTo2DCanvas } = require('../gpu_viewport.js');
+const { SplatViewer } = require('./splat_viewer.js');
+const { AudioDeck } = require('./audio_deck.js');
+const { ImageTools } = require('./image_tools.js');
+const { TakesStrip } = require('./takes_strip.js');
+const { PromptDock } = require('./prompt_dock.js');
+const { RunPanel } = require('./run_panel.js');
+const { escapeHtml } = require('../ui_util.js');
+
+const FIT_MARGIN = 40;
 
 class StageView {
     constructor(rootEl, callbacks = {}) {
         this.root = rootEl;
         this.callbacks = callbacks;
-        this.audioPlayer = new StudioAudioPlayer();
-
         this.stageMode = 'empty'; // 'empty' | 'image' | 'audio' | 'scene3d'
-        this.activeAudio = null;
-        this.lastResults = {};
-        this.lastPrimaryImg = null;
-        this.lastBeforeImg = null;
-
-        this.maskMode = false;
-        this.maskErase = false;
-        this.brushRadius = 5;
-        this.maskGrid = new Uint8Array(64 * 64);
-        this.maskPainting = false;
-
-        this.compareMode = false;
-        this.compareSplit = 0.5;
-        this.compareDragging = false;
+        this.imgW = 0;
+        this.imgH = 0;
+        this.zoom = 'fit';
+        this.panX = 0;
+        this.panY = 0;
+        this.panning = null;
 
         this.root.innerHTML = `
             <div class="stage-body">
-                <div class="stage-hero-col">
-                    <!-- Image tools bar (only visible in image mode) -->
-                    <div class="stage-tools-bar" id="image-tools-bar" style="display:none">
-                        <button class="btn btn-sm" id="btn-mask-toggle" title="Paint Mask directly on Stage (M)">Mask Brush</button>
-                        <div class="mask-tools" id="mask-tools" style="display:none">
-                            <button class="btn btn-sm" id="btn-mask-erase">Paint</button>
-                            <label style="font-size:11px;color:var(--ink-dim);display:flex;align-items:center;gap:4px">
-                                Size <input type="range" id="mask-brush-size" min="2" max="14" step="1" value="5" style="width:72px" />
-                            </label>
-                            <button class="btn btn-sm" id="btn-mask-clear">Clear</button>
-                            <button class="btn btn-sm btn-primary" id="btn-mask-apply">Apply Mask</button>
-                        </div>
-                        <button class="btn btn-sm" id="btn-compare-toggle" title="Toggle Before / After Wipe (C)">Compare Wipe</button>
-                        <button class="btn btn-sm" id="btn-sweep-open" title="Run Multi-Variation Sweep">Sweep (4×)</button>
-                    </div>
-
-                    <!-- Clean Empty / Onboarding State -->
-                    <div class="stage-empty-card" id="stage-empty-card">
-                        <div class="empty-title" id="empty-title">Ready to Create</div>
-                        <div class="empty-sub" id="empty-sub">Pick a model in the sidebar and click <b>Run</b> (Space), or connect a remote GPU server.</div>
-                        <div style="display:flex;gap:8px;margin-top:6px">
-                            <button class="btn btn-primary" id="empty-run-btn">Run</button>
-                            <button class="btn" id="empty-connect-btn">Compute &amp; Models</button>
+                <div class="stage-area" id="stage-area">
+                    <div class="image-view" id="image-view">
+                        <div class="image-frame" id="image-frame">
+                            <canvas class="viewport-canvas" id="stage-canvas" width="512" height="512"></canvas>
+                            <canvas class="viewport-overlay" id="stage-compare-canvas" width="512" height="512" style="display:none"></canvas>
+                            <div class="compare-divider" id="compare-divider" style="display:none">
+                                <span class="compare-tag left">Before</span>
+                                <span class="compare-handle">◀ ▶</span>
+                                <span class="compare-tag right">After</span>
+                            </div>
+                            <canvas class="viewport-overlay" id="stage-mask-canvas" width="512" height="512" style="display:none"></canvas>
                         </div>
                     </div>
 
-                    <!-- Primary Image / 3D Preview Viewport -->
-                    <div class="viewport-frame" id="viewport-frame" style="display:none">
-                        <div class="viewport-progress"><div class="viewport-progress-fill" id="stage-progress"></div></div>
-                        <canvas class="viewport-canvas" id="stage-canvas" width="512" height="512"></canvas>
-                        <canvas class="viewport-overlay" id="stage-compare-canvas" width="512" height="512" style="display:none"></canvas>
-                        <div class="compare-divider" id="compare-divider" style="display:none">
-                            <span class="compare-tag left">BEFORE</span>
-                            <span class="compare-handle">◀▶</span>
-                            <span class="compare-tag right">AFTER</span>
-                        </div>
-                        <canvas class="viewport-overlay" id="stage-mask-canvas" width="512" height="512" style="display:none"></canvas>
-                        <div class="viewport-hud">
-                            <span id="stage-hud-left">READY</span>
-                            <span id="stage-hud-right">GPU</span>
+                    <div class="scene-view" id="scene-view">
+                        <canvas class="scene-canvas" id="scene-canvas"></canvas>
+                        <div class="scene-fallback" id="scene-fallback">This machine cannot show 3D here. Export the model to view it elsewhere.</div>
+                        <div class="scene-inset" id="scene-inset"><canvas id="scene-inset-canvas"></canvas><span class="scene-inset-label">Source picture</span></div>
+                        <div class="scene-help">Drag to orbit · Right-drag to pan · Scroll to zoom · Double-click to reframe</div>
+                    </div>
+
+                    <div class="audio-view" id="audio-view"></div>
+
+                    <div class="empty-state visible" id="empty-state">
+                        <div class="empty-card">
+                            <div class="empty-icon" id="empty-icon">▣</div>
+                            <div class="empty-title" id="empty-title">Ready to create</div>
+                            <div class="empty-sub" id="empty-sub"></div>
+                            <div class="empty-actions" id="empty-actions"></div>
                         </div>
                     </div>
 
-                    <!-- Voice / Audio Stage Deck -->
-                    <div class="audio-stage-card" id="audio-stage-card" style="display:none">
-                        <div class="mod-card-head">
-                            <span style="font-size:14px;color:var(--ink);font-weight:700" id="audio-stage-title">Voice &amp; Speech</span>
-                            <span class="badge" style="background:rgba(52,211,153,0.18);color:#34d399">AUDIO</span>
-                        </div>
-                        <canvas class="audio-stage-wave" id="audio-stage-canvas" width="600" height="140"></canvas>
-                        <div class="critic-row" id="audio-stage-meta"><span>24.0 kHz</span><span>0.0s</span></div>
-                        <div class="audio-stage-script" id="audio-stage-script"></div>
-                        <div style="display:flex;gap:8px;margin-top:4px">
-                            <button class="btn btn-primary" id="btn-audio-play">Play Audio</button>
-                            <button class="btn" id="btn-audio-wav">Export WAV</button>
+                    <div class="stage-toolbar" id="stage-toolbar"></div>
+                    <div class="stage-info" id="stage-info"></div>
+                    <div class="run-overlay" id="run-overlay"></div>
+                    <div class="error-card" id="error-card">
+                        <span class="error-title" id="error-title">The run failed</span>
+                        <span class="error-msg" id="error-msg"></span>
+                        <div class="error-actions">
+                            <button class="btn btn-sm btn-ghost" id="error-dismiss">Dismiss</button>
+                            <button class="btn btn-sm" id="error-flow">Show in Flow</button>
+                            <button class="btn btn-sm btn-primary" id="error-retry">Try again</button>
                         </div>
                     </div>
                 </div>
-            </div>
-            <div class="takes-strip" id="takes-strip">
-                <span class="takes-label">Takes</span>
+                <div class="prompt-dock" id="prompt-dock"></div>
+                <div class="takes-strip" id="takes-strip"></div>
             </div>
         `;
 
-        this.imageToolsBar = this.root.querySelector('#image-tools-bar');
-        this.emptyCard = this.root.querySelector('#stage-empty-card');
-        this.emptyTitle = this.root.querySelector('#empty-title');
-        this.emptySub = this.root.querySelector('#empty-sub');
-        this.frameEl = this.root.querySelector('#viewport-frame');
-        this.audioCard = this.root.querySelector('#audio-stage-card');
-        this.viewport = new GpuViewport(this.root.querySelector('#stage-canvas'));
-        this.compareCanvas = this.root.querySelector('#stage-compare-canvas');
-        this.compareDivider = this.root.querySelector('#compare-divider');
-        this.maskCanvas = this.root.querySelector('#stage-mask-canvas');
-        this.progressEl = this.root.querySelector('#stage-progress');
-        this.hudLeft = this.root.querySelector('#stage-hud-left');
-        this.hudRight = this.root.querySelector('#stage-hud-right');
-        this.audioCanvas = this.root.querySelector('#audio-stage-canvas');
-        this.audioMeta = this.root.querySelector('#audio-stage-meta');
-        this.audioScript = this.root.querySelector('#audio-stage-script');
-        this.audioTitle = this.root.querySelector('#audio-stage-title');
-        this.audioPlayBtn = this.root.querySelector('#btn-audio-play');
-        this.takesStrip = this.root.querySelector('#takes-strip');
+        const q = (sel) => this.root.querySelector(sel);
+        this.area = q('#stage-area');
+        this.imageView = q('#image-view');
+        this.frame = q('#image-frame');
+        this.canvas = q('#stage-canvas');
+        this.viewport = new GpuViewport(this.canvas);
+        this.sceneView = q('#scene-view');
+        this.sceneCanvas = q('#scene-canvas');
+        this.sceneInset = q('#scene-inset');
+        this.sceneInsetCanvas = q('#scene-inset-canvas');
+        this.splat = new SplatViewer(this.sceneCanvas);
+        this.audioView = q('#audio-view');
+        this.audioDeck = new AudioDeck(this.audioView);
+        this.emptyEl = q('#empty-state');
+        this.toolbar = q('#stage-toolbar');
+        this.infoEl = q('#stage-info');
+        this.errorEl = q('#error-card');
+        this.runPanel = new RunPanel(q('#run-overlay'), { onCancel: () => this._cb('onCancel') });
+        this.promptDock = new PromptDock(q('#prompt-dock'), {
+            onEdit: (node, key, value) => this._cb('onPromptEdit', node, key, value),
+            onRun: () => this._cb('onRun'),
+        });
+        this.takes = new TakesStrip(q('#takes-strip'), {
+            onSelect: (id) => this._cb('onSelectTake', id),
+            onDelete: (id) => this._cb('onDeleteTake', id),
+        });
+        this.tools = new ImageTools({
+            frame: this.frame,
+            maskCanvas: q('#stage-mask-canvas'),
+            compareCanvas: q('#stage-compare-canvas'),
+            compareDivider: q('#compare-divider'),
+        }, { onModeChange: () => this._renderToolbar() });
 
-        this._bindStageTools();
-        this._bindMaskBrush();
-        this._bindCompareWipe();
+        q('#error-dismiss').addEventListener('click', () => this.hideError());
+        q('#error-retry').addEventListener('click', () => { this.hideError(); this._cb('onRun'); });
+        q('#error-flow').addEventListener('click', () => { this.hideError(); this._cb('onShowFlow', this.errorNodeId); });
+
+        this._bindImageNavigation();
+        if (typeof ResizeObserver === 'function') {
+            new ResizeObserver(() => this._onResize()).observe(this.area);
+        }
+        window.addEventListener('resize', () => this._onResize());
     }
 
-    _setStageMode(mode) {
+    _cb(name, ...args) {
+        if (this.callbacks[name]) return this.callbacks[name](...args);
+        return undefined;
+    }
+
+    // ── Modes ────────────────────────────────────────────────────────────────
+    _setMode(mode) {
+        if (this.stageMode === 'audio' && mode !== 'audio') this.audioDeck.hide();
         this.stageMode = mode;
-        this.emptyCard.style.display = mode === 'empty' ? 'flex' : 'none';
-        this.frameEl.style.display = (mode === 'image' || mode === 'scene3d') ? 'flex' : 'none';
-        this.imageToolsBar.style.display = mode === 'image' ? 'flex' : 'none';
-        this.audioCard.style.display = mode === 'audio' ? 'flex' : 'none';
-    }
-
-    showEmpty(title, subtitle) {
-        this._setStageMode('empty');
-        if (title) this.emptyTitle.textContent = title;
-        if (subtitle) this.emptySub.innerHTML = subtitle;
-    }
-
-    _bindStageTools() {
-        this.root.querySelector('#empty-run-btn').addEventListener('click', () => {
-            if (this.callbacks.onRun) this.callbacks.onRun();
-        });
-        this.root.querySelector('#empty-connect-btn').addEventListener('click', () => {
-            if (this.callbacks.onOpenCompute) this.callbacks.onOpenCompute();
-        });
-        this.root.querySelector('#btn-mask-toggle').addEventListener('click', () => this.toggleMaskMode());
-        this.root.querySelector('#btn-compare-toggle').addEventListener('click', () => this.toggleCompareMode());
-        this.root.querySelector('#btn-sweep-open').addEventListener('click', () => {
-            if (this.callbacks.onOpenSweep) this.callbacks.onOpenSweep();
-        });
-
-        const btnErase = this.root.querySelector('#btn-mask-erase');
-        btnErase.addEventListener('click', () => {
-            this.maskErase = !this.maskErase;
-            btnErase.textContent = this.maskErase ? 'Erase' : 'Paint';
-        });
-        this.root.querySelector('#mask-brush-size').addEventListener('input', (e) => {
-            this.brushRadius = parseInt(e.target.value, 10) || 5;
-        });
-        this.root.querySelector('#btn-mask-clear').addEventListener('click', () => {
-            this.maskGrid.fill(0);
-            this._redrawMaskOverlay();
-        });
-        this.root.querySelector('#btn-mask-apply').addEventListener('click', () => {
-            if (this.callbacks.onApplyMask) this.callbacks.onApplyMask(Array.from(this.maskGrid));
-        });
-
-        this.audioPlayBtn.addEventListener('click', () => {
-            if (this.audioPlayer.isPlaying()) {
-                this.audioPlayer.stop();
-                this.audioPlayBtn.textContent = 'Play Audio';
-                return;
-            }
-            if (this.activeAudio && this.activeAudio.payload && this.activeAudio.payload.samples) {
-                const ok = this.audioPlayer.play(
-                    this.activeAudio.payload.samples,
-                    this.activeAudio.sampleRate || 24000,
-                    () => { this.audioPlayBtn.textContent = 'Play Audio'; }
-                );
-                if (ok) this.audioPlayBtn.textContent = 'Stop';
-            }
-        });
-
-        this.root.querySelector('#btn-audio-wav').addEventListener('click', () => {
-            if (this.activeAudio && this.callbacks.onExportWav) {
-                this.callbacks.onExportWav(this.activeAudio);
-            }
-        });
-    }
-
-    toggleMaskMode(force = null) {
-        this.maskMode = force === null ? !this.maskMode : Boolean(force);
-        if (this.maskMode && this.compareMode) this.toggleCompareMode(false);
-        this.root.querySelector('#btn-mask-toggle').classList.toggle('btn-primary', this.maskMode);
-        this.root.querySelector('#mask-tools').style.display = this.maskMode ? 'flex' : 'none';
-        this.maskCanvas.style.display = this.maskMode ? 'block' : 'none';
-        if (this.maskMode) this._redrawMaskOverlay();
-    }
-
-    paintMaskStroke(nx, ny, radius = this.brushRadius, erase = this.maskErase) {
-        const cx = Math.floor(nx * 64);
-        const cy = Math.floor(ny * 64);
-        const r2 = radius * radius;
-        for (let y = Math.max(0, cy - radius); y <= Math.min(63, cy + radius); y++) {
-            for (let x = Math.max(0, cx - radius); x <= Math.min(63, cx + radius); x++) {
-                const d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy);
-                if (d2 > r2) continue;
-                const falloff = 1.0 - Math.sqrt(d2) / Math.max(1, radius);
-                const idx = y * 64 + x;
-                if (erase) {
-                    this.maskGrid[idx] = Math.max(0, this.maskGrid[idx] - Math.round(falloff * 255));
-                } else {
-                    this.maskGrid[idx] = Math.min(255, Math.max(this.maskGrid[idx], Math.round((0.35 + falloff * 0.65) * 255)));
-                }
-            }
+        this.emptyEl.classList.toggle('visible', mode === 'empty');
+        this.imageView.classList.toggle('visible', mode === 'image');
+        this.sceneView.classList.toggle('visible', mode === 'scene3d');
+        this.audioView.classList.toggle('visible', mode === 'audio');
+        this.splat.setVisible(mode === 'scene3d');
+        if (mode !== 'image') {
+            if (this.tools.maskMode) this.tools.toggleMask(false);
+            if (this.tools.compareMode) this.tools.toggleCompare(false);
         }
-        this._redrawMaskOverlay();
+        this._renderToolbar();
     }
 
-    _bindMaskBrush() {
-        const paintAt = (e) => {
-            const rect = this.maskCanvas.getBoundingClientRect();
-            const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-            const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
-            this.paintMaskStroke(nx, ny);
-        };
-        this.maskCanvas.addEventListener('mousedown', (e) => {
-            if (!this.maskMode) return;
-            this.maskPainting = true;
-            paintAt(e);
-        });
-        window.addEventListener('mousemove', (e) => {
-            if (this.maskPainting && this.maskMode) paintAt(e);
-        });
-        window.addEventListener('mouseup', () => {
-            this.maskPainting = false;
-        });
-    }
-
-    _redrawMaskOverlay() {
-        const ctx = this.maskCanvas.getContext('2d');
-        if (!ctx) return;
-        const w = this.maskCanvas.width;
-        const h = this.maskCanvas.height;
-        ctx.clearRect(0, 0, w, h);
-        const cellW = w / 64;
-        const cellH = h / 64;
-        for (let y = 0; y < 64; y++) {
-            for (let x = 0; x < 64; x++) {
-                const v = this.maskGrid[y * 64 + x];
-                if (v < 8) continue;
-                ctx.fillStyle = `rgba(245, 158, 11, ${(v / 255) * 0.52})`;
-                ctx.fillRect(x * cellW, y * cellH, Math.ceil(cellW), Math.ceil(cellH));
-            }
+    /** `actions`: [{ label, primary, run }]. */
+    showEmpty({ icon = '▣', title = 'Ready to create', sub = '', actions = [] } = {}) {
+        this._setMode('empty');
+        this.root.querySelector('#empty-icon').textContent = icon;
+        this.root.querySelector('#empty-title').textContent = title;
+        this.root.querySelector('#empty-sub').innerHTML = sub;
+        const act = this.root.querySelector('#empty-actions');
+        act.innerHTML = '';
+        for (const a of actions) {
+            const b = document.createElement('button');
+            b.className = 'btn' + (a.primary ? ' btn-primary' : '');
+            b.textContent = a.label;
+            b.addEventListener('click', a.run);
+            act.appendChild(b);
         }
+        this.setInfo([]);
     }
 
-    toggleCompareMode(force = null) {
-        this.compareMode = force === null ? !this.compareMode : Boolean(force);
-        if (this.compareMode && this.maskMode) this.toggleMaskMode(false);
-        this.root.querySelector('#btn-compare-toggle').classList.toggle('btn-primary', this.compareMode);
-        this.compareCanvas.style.display = this.compareMode ? 'block' : 'none';
-        this.compareDivider.style.display = this.compareMode ? 'flex' : 'none';
-        if (this.compareMode) this._redrawCompare();
+    setInfo(chips) {
+        this.infoEl.innerHTML = chips.filter(Boolean).map((c) => `<span class="info-chip">${escapeHtml(c)}</span>`).join('');
+        this.infoEl.classList.toggle('visible', chips.filter(Boolean).length > 0 && this.stageMode !== 'empty');
     }
 
-    setCompareSplit(fraction) {
-        this.compareSplit = Math.max(0.05, Math.min(0.95, Number(fraction)));
-        if (this.compareMode) this._redrawCompare();
-    }
-
-    _bindCompareWipe() {
-        const updateSplit = (e) => {
-            const rect = this.frameEl.getBoundingClientRect();
-            const f = (e.clientX - rect.left) / Math.max(1, rect.width);
-            this.setCompareSplit(f);
-        };
-        this.compareCanvas.addEventListener('mousedown', (e) => {
-            if (!this.compareMode) return;
-            this.compareDragging = true;
-            updateSplit(e);
-        });
-        this.compareDivider.addEventListener('mousedown', (e) => {
-            if (!this.compareMode) return;
-            e.stopPropagation();
-            this.compareDragging = true;
-        });
-        window.addEventListener('mousemove', (e) => {
-            if (this.compareDragging && this.compareMode) updateSplit(e);
-        });
-        window.addEventListener('mouseup', () => {
-            this.compareDragging = false;
-        });
-    }
-
-    _redrawCompare() {
-        const img = this.lastBeforeImg || this.lastPrimaryImg;
-        const ctx = this.compareCanvas.getContext('2d');
-        if (!ctx || !img || !img.payload || !img.payload.rgba) return;
-        const w = img.width || img.payload.width;
-        const h = img.height || img.payload.height;
-        if (this.compareCanvas.width !== w) this.compareCanvas.width = w;
-        if (this.compareCanvas.height !== h) this.compareCanvas.height = h;
-        const imgData = ctx.createImageData(w, h);
-        imgData.data.set(img.payload.rgba.subarray(0, w * h * 4));
-        ctx.clearRect(0, 0, w, h);
-        const splitPx = Math.round(w * this.compareSplit);
-        ctx.putImageData(imgData, 0, 0, 0, 0, splitPx, h);
-        this.compareDivider.style.left = `${(this.compareSplit * 100).toFixed(2)}%`;
-    }
-
-    setProgress(pct, label = '') {
-        this.progressEl.style.width = `${Math.max(0, Math.min(100, pct))}%`;
-        if (label) {
-            this.hudLeft.textContent = label;
-            if (this.stageMode === 'empty') {
-                this.emptyTitle.textContent = label;
-            }
+    // ── Image ────────────────────────────────────────────────────────────────
+    /**
+     * Shows an image. `source` is a MediaValue or { rgba, width, height } (a GpuTensor payload
+     * presents zero-copy); `liveGrade` applies the .bk grade on the GPU; `before` feeds the wipe.
+     */
+    presentImage(source, { liveGrade = null, before = null, chips = [] } = {}) {
+        const wasMode = this.stageMode;
+        this._setMode('image');
+        const info = this.viewport.present(source, liveGrade);
+        if (!info) return null;
+        const sizeChanged = info.width !== this.imgW || info.height !== this.imgH;
+        this.imgW = info.width;
+        this.imgH = info.height;
+        for (const id of ['#stage-mask-canvas']) {
+            const c = this.root.querySelector(id);
+            if (c.width !== info.width) c.width = info.width;
+            if (c.height !== info.height) c.height = info.height;
         }
+        this.tools.setBefore(before);
+        if (sizeChanged || wasMode !== 'image') this.resetView();
+        else this._layoutImage();
+        this.setInfo(chips);
+        this._renderToolbar();
+        return info;
     }
 
     presentPreview(preview) {
         if (!preview) return;
-        this._setStageMode('image');
-        const info = this.viewport.present(preview);
-        if (info) {
-            const pct = preview.totalSteps ? (preview.step / preview.totalSteps) * 100 : 50;
-            this.setProgress(pct, `STEP ${preview.step}/${preview.totalSteps} · ${info.width}×${info.height}`);
-            this.hudRight.textContent = info.mode.toUpperCase();
-        }
+        if (this.stageMode === 'scene3d' || this.stageMode === 'audio') return;
+        this.presentImage(preview, { chips: [`Preview · step ${preview.step} of ${preview.totalSteps}`] });
     }
 
-    presentResults(graph, results, metrics = {}, routePlan = {}) {
-        this.lastResults = results || {};
-        const primaryId = graph.stage.primaryNodeId;
-        const primaryOut = results && primaryId ? results[primaryId] : null;
-
-        // 1. Audio-primary stage (e.g. Qwen3-TTS VoiceDesign)
-        const primaryAudio = primaryOut && primaryOut.audio;
-        if (primaryAudio && primaryAudio.modality === 'audio') {
-            this._setStageMode('audio');
-            this.activeAudio = primaryAudio;
-            const p = primaryAudio.payload || {};
-            this.audioTitle.textContent = p.model ? `Voice · ${p.model}` : 'Audio Output';
-            drawWaveform(this.audioCanvas, p.peaks || []);
-            const srKhz = ((primaryAudio.sampleRate || 24000) / 1000).toFixed(1);
-            const dur = Number(primaryAudio.durationSec || 0).toFixed(2);
-            const route = routePlan[primaryId];
-            const where = route ? `${route.nodeId}:dev${route.deviceIndex}` : 'local';
-            this.audioMeta.innerHTML = `<span>${srKhz} kHz · ${dur}s</span><span>${metrics.totalElapsedMs || 0} ms · ${where}</span>`;
-            this.audioScript.textContent = p.script || '';
-            return;
-        }
-
-        // 2. 3D Splat stage (TripoSplat)
-        const primaryScene = primaryOut && primaryOut.scene;
-        if (primaryScene && primaryScene.modality === 'scene3d') {
-            this._setStageMode('scene3d');
-            const p = primaryScene.payload || {};
-            const info = this.viewport.present(primaryScene);
-            const splats = p.splatCount ? `${p.splatCount.toLocaleString()} Gaussians` : '3D Scene';
-            const ply = p.plyPath ? ` · ${p.plyPath}` : '';
-            this.setProgress(100, `${splats}${ply}`);
-            this.hudRight.textContent = info ? `${info.mode.toUpperCase()} · ${metrics.totalElapsedMs || 0} ms` : '3D';
-            return;
-        }
-
-        // 3. Image stage (Qwen-Image 2.1, Sana 1.6B/600M, FLUX.1, GPU Grade, Upscale)
-        let primaryImg = primaryOut && (primaryOut.image || primaryOut.mask);
-        if (!primaryImg && results) {
-            for (const portMap of Object.values(results)) {
-                if (portMap && portMap.image) { primaryImg = portMap.image; break; }
-            }
-        }
-        if (!primaryImg) return;
-
-        this._setStageMode('image');
-        this.lastBeforeImg = null;
-        if (primaryId) {
-            for (const e of graph.incomingEdges(primaryId)) {
-                const up = results && results[e.fromNode] && results[e.fromNode][e.fromPort];
-                if (up && up.modality === 'image') { this.lastBeforeImg = up; break; }
-            }
-        }
-
-        const primaryNode = primaryId ? graph.getNode(primaryId) : null;
-        let liveGrade = null;
-        let sourceToPresent = primaryImg;
-        if (primaryNode && primaryNode.blueprint === 'image.gpu_grade' && primaryNode.inlineSource &&
-            this.lastBeforeImg && this.lastBeforeImg.payload && this.lastBeforeImg.payload.tensor &&
-            !this.lastBeforeImg.payload.tensor.disposed) {
-            sourceToPresent = this.lastBeforeImg;
-            liveGrade = Object.assign({ bkSource: primaryNode.inlineSource }, primaryNode.params);
-        }
-
-        this.lastPrimaryImg = primaryImg;
-        const info = this.viewport.present(sourceToPresent, liveGrade);
-        const genRoute = Object.values(routePlan || {}).find((r) => r && r.nodeId !== 'local') || routePlan[primaryId];
-        const where = genRoute ? `${genRoute.nodeId}:dev${genRoute.deviceIndex}` : 'local';
-        const ms = metrics.totalElapsedMs != null ? `${metrics.totalElapsedMs} ms` : '';
-        if (info) {
-            this.setProgress(100, `${info.width}×${info.height} · ${ms}`);
-            this.hudRight.textContent = `${info.mode.toUpperCase()} · ${where}`;
-        }
-        if (this.compareMode) this._redrawCompare();
+    resetView() {
+        this.zoom = 'fit';
+        this.panX = 0;
+        this.panY = 0;
+        this._layoutImage();
     }
 
-    renderTakes(graph, takeThumbnails) {
-        this.takesStrip.innerHTML = '<span class="takes-label">Takes</span>';
-        for (const take of graph.takes) {
-            const card = document.createElement('div');
-            card.className = 'take-card' + (take.id === graph.activeTakeId ? ' active' : '');
-            const thumb = document.createElement('canvas');
-            thumb.className = 'take-thumb';
-            thumb.width = 56;
-            thumb.height = 56;
-            const tImg = takeThumbnails.get(take.id);
-            if (tImg && tImg.rgba) drawRgbaTo2DCanvas(thumb, tImg.rgba, tImg.width, tImg.height);
-            const meta = document.createElement('div');
-            meta.className = 'take-meta';
-            const ms = take.metrics && take.metrics.totalElapsedMs != null ? `${take.metrics.totalElapsedMs}ms` : '';
-            meta.innerHTML = `<div class="take-title">${escapeHtml(take.label)}</div><div class="take-sub">${ms}</div>`;
-            card.appendChild(thumb);
-            card.appendChild(meta);
-            card.addEventListener('click', () => {
-                if (this.callbacks.onSelectTake) this.callbacks.onSelectTake(take.id);
-            });
-            this.takesStrip.appendChild(card);
+    setZoom(z, anchor = null) {
+        const area = this.area.getBoundingClientRect();
+        const prev = this._scale();
+        const next = Math.max(0.05, Math.min(16, z));
+        if (anchor) {
+            // Keep the image point under the cursor where it is.
+            const cx = anchor.x - area.left - area.width / 2 - this.panX;
+            const cy = anchor.y - area.top - area.height / 2 - this.panY;
+            this.panX -= cx * (next / prev - 1);
+            this.panY -= cy * (next / prev - 1);
         }
+        this.zoom = next;
+        this._layoutImage();
+    }
+
+    _fitScale() {
+        const area = this.area.getBoundingClientRect();
+        if (!this.imgW || !this.imgH) return 1;
+        return Math.max(0.05, Math.min((area.width - FIT_MARGIN * 2) / this.imgW, (area.height - FIT_MARGIN * 2) / this.imgH));
+    }
+
+    _scale() { return this.zoom === 'fit' ? this._fitScale() : this.zoom; }
+
+    _layoutImage() {
+        if (!this.imgW) return;
+        const area = this.area.getBoundingClientRect();
+        const s = this._scale();
+        const w = this.imgW * s;
+        const h = this.imgH * s;
+        if (this.zoom === 'fit') { this.panX = 0; this.panY = 0; }
+        this.frame.style.width = `${Math.round(w)}px`;
+        this.frame.style.height = `${Math.round(h)}px`;
+        this.frame.style.left = `${Math.round((area.width - w) / 2 + this.panX)}px`;
+        this.frame.style.top = `${Math.round((area.height - h) / 2 + this.panY)}px`;
+        this.frame.classList.toggle('pixelated', s >= 2);
+        const zr = this.toolbar.querySelector('#zoom-readout');
+        if (zr) zr.textContent = `${Math.round(s * 100)}%`;
+        const fitBtn = this.toolbar.querySelector('[data-fit]');
+        if (fitBtn) fitBtn.classList.toggle('active', this.zoom === 'fit');
+    }
+
+    _bindImageNavigation() {
+        this.imageView.addEventListener('wheel', (e) => {
+            e.preventDefault();
+            const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+            this.setZoom(this._scale() * factor, { x: e.clientX, y: e.clientY });
+        }, { passive: false });
+        this.imageView.addEventListener('mousedown', (e) => {
+            if (this.tools.capturing()) return;
+            if (this.zoom === 'fit') this.zoom = this._fitScale();
+            this.panning = { x: e.clientX, y: e.clientY, px: this.panX, py: this.panY };
+            this.imageView.classList.add('panning');
+        });
+        window.addEventListener('mousemove', (e) => {
+            if (!this.panning) return;
+            this.panX = this.panning.px + (e.clientX - this.panning.x);
+            this.panY = this.panning.py + (e.clientY - this.panning.y);
+            this._layoutImage();
+        });
+        window.addEventListener('mouseup', () => {
+            this.panning = null;
+            this.imageView.classList.remove('panning');
+        });
+        this.imageView.addEventListener('dblclick', (e) => {
+            if (this.tools.capturing()) return;
+            if (this.zoom === 'fit') this.setZoom(1, { x: e.clientX, y: e.clientY });
+            else this.resetView();
+        });
+    }
+
+    _onResize() {
+        if (this.stageMode === 'image') this._layoutImage();
+        if (this.stageMode === 'scene3d') this._sizeSceneCanvas();
+    }
+
+    // ── 3D ───────────────────────────────────────────────────────────────────
+    _sizeSceneCanvas() {
+        const r = this.sceneView.getBoundingClientRect();
+        const w = Math.max(64, Math.round(r.width));
+        const h = Math.max(64, Math.round(r.height));
+        if (this.sceneCanvas.width !== w) this.sceneCanvas.width = w;
+        if (this.sceneCanvas.height !== h) this.sceneCanvas.height = h;
+    }
+
+    /** `scene`: { cloud, rgba, width, height } — the splat cloud and the picture it was built from. */
+    presentScene(scene, { chips = [] } = {}) {
+        this._setMode('scene3d');
+        this._sizeSceneCanvas();
+        const shown = scene.cloud ? this.splat.show(scene.cloud) : false;
+        this.root.querySelector('#scene-fallback').style.display = shown ? 'none' : 'flex';
+        this.sceneCanvas.style.visibility = shown ? 'visible' : 'hidden';
+        if (scene.rgba && scene.width) {
+            drawRgbaTo2DCanvas(this.sceneInsetCanvas, scene.rgba, scene.width, scene.height);
+            this.sceneInset.style.display = 'block';
+        } else {
+            this.sceneInset.style.display = 'none';
+        }
+        this.setInfo(chips);
+        this._renderToolbar();
+    }
+
+    // ── Audio ────────────────────────────────────────────────────────────────
+    presentAudio(audio, { meta = '', chips = [] } = {}) {
+        this._setMode('audio');
+        this.audioDeck.show(audio, meta);
+        this.setInfo(chips);
+    }
+
+    // ── Run progress & errors ────────────────────────────────────────────────
+    /** A run began (before its panel shows): the empty card's buttons step aside. */
+    setBusy(on) {
+        this.area.classList.toggle('busy', Boolean(on));
+        this.promptDock.setRunning(Boolean(on));
+    }
+    startRun(run) { this.hideError(); this.runPanel.start(run); }
+    updateRun() { this.runPanel.update(); }
+    endRun() { this.runPanel.stop(); this.setBusy(false); }
+
+    showError(title, message, nodeId = null) {
+        this.errorNodeId = nodeId;
+        this.root.querySelector('#error-title').textContent = title;
+        this.root.querySelector('#error-msg').textContent = message;
+        this.root.querySelector('#error-flow').style.display = nodeId ? '' : 'none';
+        this.errorEl.classList.add('visible');
+        this.area.classList.add('has-error');
+    }
+
+    hideError() {
+        this.errorEl.classList.remove('visible');
+        this.area.classList.remove('has-error');
+    }
+
+    // ── Prompt dock & Takes ──────────────────────────────────────────────────
+    bindPrompt(binding) { this.promptDock.bind(binding); }
+    promptDockVisible() { return this.promptDock.visible(); }
+    renderTakes(graph, outputs) { this.takes.render(graph, outputs); }
+
+    // ── Toolbar ──────────────────────────────────────────────────────────────
+    _renderToolbar() {
+        const tb = this.toolbar;
+        tb.innerHTML = '';
+        const btn = (label, title, fn, active = false, cls = '') => {
+            const b = document.createElement('button');
+            b.className = `btn btn-sm ${active ? 'active' : 'btn-ghost'} ${cls}`;
+            b.textContent = label;
+            b.title = title;
+            b.addEventListener('click', fn);
+            tb.appendChild(b);
+            return b;
+        };
+        const sep = () => { const s = document.createElement('span'); s.className = 'tool-sep'; tb.appendChild(s); };
+
+        if (this.stageMode === 'image') {
+            const t = this.tools;
+            btn('Mask', 'Paint a mask on the image (M)', () => t.toggleMask(), t.maskMode);
+            if (t.maskMode) {
+                btn(t.maskErase ? 'Erasing' : 'Painting', 'Switch between painting and erasing', () => { t.setEraser(!t.maskErase); this._renderToolbar(); });
+                const lab = document.createElement('label');
+                lab.className = 'tool-label';
+                lab.innerHTML = `Size <input type="range" min="2" max="14" step="1" value="${t.brushRadius}" />`;
+                lab.querySelector('input').addEventListener('input', (e) => { t.brushRadius = parseInt(e.target.value, 10) || 5; });
+                tb.appendChild(lab);
+                btn('Clear', 'Clear the mask', () => t.clearMask());
+                btn('Use mask', 'Add this mask to the Flow', () => this._cb('onApplyMask', t.maskArray()), false, 'btn-primary');
+            }
+            const cmp = btn('Compare', 'Wipe between before and after (C)', () => t.toggleCompare(), t.compareMode);
+            if (!t.hasBefore()) { cmp.disabled = true; cmp.title = 'Nothing to compare against yet'; }
+            btn('Variations', 'Make four variations side by side', () => this._cb('onOpenSweep'));
+            sep();
+            btn('−', 'Zoom out', () => this.setZoom(this._scale() / 1.25));
+            const zr = document.createElement('span');
+            zr.className = 'zoom-readout';
+            zr.id = 'zoom-readout';
+            tb.appendChild(zr);
+            btn('+', 'Zoom in', () => this.setZoom(this._scale() * 1.25));
+            btn('Fit', 'Fit to the Stage (F or double-click)', () => this.resetView(), this.zoom === 'fit').dataset.fit = '1';
+            btn('1:1', 'Actual pixels', () => this.setZoom(1));
+            this._layoutImage();
+        } else if (this.stageMode === 'scene3d') {
+            btn('Reframe', 'Put the whole model in view (double-click)', () => { this.splat.frame(); });
+            btn(this.splat.autoSpin ? 'Spinning' : 'Spin', 'Turn the model slowly', () => { this.splat.autoSpin = !this.splat.autoSpin; this._renderToolbar(); }, this.splat.autoSpin);
+        }
+        tb.classList.toggle('visible', tb.children.length > 0);
     }
 
     destroy() {
-        this.audioPlayer.stop();
+        this.audioDeck.hide();
         this.viewport.destroy();
+        this.splat.destroy();
     }
-}
-
-function escapeHtml(s) {
-    return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
 module.exports = { StageView };

@@ -509,7 +509,7 @@ const SD15_LCM_BLUEPRINT = {
         const modelName = String(ctx.params.model || 'lcm-dreamshaper');
         const modelDir = ctx.store ? ctx.store.find(modelName) : null;
         if (!modelDir) {
-            throw new Error(`Model '${modelName}' not installed. Open Compute & Models to auto-provision.`);
+            throw new Error(`Model '${modelName}' is not on this machine or any connected server. Download it or add a server in Servers & Models.`);
         }
 
         const promptPayload = ctx.inputs.prompt && ctx.inputs.prompt.payload;

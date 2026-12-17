@@ -10,6 +10,7 @@ const { ModelStore } = require('./store.js');
 const { WeightResidencyCache } = require('./router.js');
 const { FlowExecutor } = require('./executor.js');
 const { createDefaultRegistry } = require('../models/registry.js');
+const { encodeSplatCloud } = require('../ir/splat_cloud.js');
 
 function bytesToBase64(u8) {
     if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
@@ -92,7 +93,9 @@ function serializeMediaForWire(mediaValue) {
             sampleRate: mediaValue.sampleRate || p.sampleRate || 44100,
             channels: mediaValue.channels || p.channels || 1,
             peaks: p.peaks || [],
-            pcmBase64: pcm && pcm.byteLength <= 4 * 1024 * 1024 ? bytesToBase64(pcm) : null,
+            script: p.script || '',
+            model: p.model || '',
+            pcmBase64: pcm && pcm.byteLength <= 64 * 1024 * 1024 ? bytesToBase64(pcm) : null,
         };
     } else if (mediaValue.modality === 'scene3d') {
         const w = mediaValue.width || p.width || 0;
@@ -103,7 +106,10 @@ function serializeMediaForWire(mediaValue) {
             height: h,
             camera: p.camera || null,
             objects: p.objects || [],
+            splatCount: p.splatCount || 0,
+            plyPath: p.plyPath || null,
             pngBase64: png ? bytesToBase64(png) : null,
+            cloudWire: encodeSplatCloud(p.cloud, bytesToBase64),
         };
     } else if (p.tensor) {
         out.payload = {

@@ -1,5 +1,6 @@
-// Overloom Studio — Automated Branch & Cull Sweep Compare Grid Modal.
-// Runs multi-variation sweeps, ranks candidates by Visual Critic score, and promotes winners to Stage.
+// Overloom Studio — Variations: runs a few versions of the flow side by side (seeds, prompt
+// strength or exposure), ranks them by the Visual Critic score when there is one, and puts
+// the chosen one on the Stage.
 
 'use strict';
 
@@ -14,22 +15,23 @@ class SweepModal {
 
         this.root.innerHTML = `
             <div class="modal-card sweep-modal">
-                <div class="drawer-head">
-                    <span class="inspector-title">Branch &amp; Cull Sweep Explorer</span>
-                    <button class="btn btn-sm" id="sweep-close">Close</button>
+                <div class="modal-head">
+                    <span class="modal-title">Variations</span>
+                    <button class="btn btn-sm btn-ghost" id="sweep-close">Close</button>
                 </div>
                 <div class="sweep-controls">
-                    <select id="sweep-mode" class="template-select" style="width:205px">
-                        <option value="seeds">Sweep Seeds (4×)</option>
-                        <option value="seeds6">Sweep Seeds (6×)</option>
-                        <option value="guidance">Sweep Guidance (2.5..7.5)</option>
-                        <option value="exposure">Sweep Exposure (-0.4..+0.5)</option>
+                    <span class="muted">Vary</span>
+                    <select id="sweep-mode">
+                        <option value="seeds">the seed, 4 times</option>
+                        <option value="seeds6">the seed, 6 times</option>
+                        <option value="guidance">prompt strength (2.5 to 7.5)</option>
+                        <option value="exposure">exposure (−0.4 to +0.5)</option>
                     </select>
-                    <button class="btn btn-primary btn-sm" id="sweep-run-btn">Run Sweep</button>
-                    <span class="critic-row" id="sweep-status" style="margin-left:auto">Ready to explore variations</span>
+                    <button class="btn btn-primary btn-sm" id="sweep-run-btn">Make variations</button>
+                    <span class="critic-row" id="sweep-status" style="margin-left:auto"></span>
                 </div>
                 <div class="sweep-grid" id="sweep-grid">
-                    <div class="sweep-empty">Click <b>Run Sweep</b> to generate and auto-rank variations using Visual Critic.</div>
+                    <div class="sweep-empty">Make a few versions side by side, then pick the one to keep.</div>
                 </div>
             </div>
         `;
@@ -46,7 +48,19 @@ class SweepModal {
         this.runBtn.addEventListener('click', () => this._triggerSweep());
     }
 
-    open() { this.root.classList.add('open'); }
+    /** Opens the modal; `graph` limits the modes to the steps this workspace has. */
+    open(graph = null) {
+        if (graph) {
+            const has = (id) => Boolean(graph.getNode(id));
+            for (const opt of this.modeSel.options) {
+                opt.disabled = (opt.value === 'guidance' && !has('gen_1')) || (opt.value === 'exposure' && !has('grade_1'));
+            }
+            if (this.modeSel.selectedOptions[0] && this.modeSel.selectedOptions[0].disabled) this.modeSel.value = 'seeds';
+        }
+        this.root.classList.add('open');
+    }
+
+    isOpen() { return this.root.classList.contains('open'); }
     close() { this.root.classList.remove('open'); }
 
     setStatus(msg) { this.statusEl.textContent = msg; }
@@ -57,17 +71,17 @@ class SweepModal {
         this.runBtn.disabled = true;
         this.gridEl.innerHTML = '';
         const mode = this.modeSel.value;
-        this.setStatus('Running sweep...');
+        this.setStatus('Making variations…');
         try {
             const spec = this._buildSpec(mode);
             const result = await this.callbacks.onRunSweep(spec, (cand, done, total) => {
-                this.setStatus(`Generated ${done}/${total} (${cand.label})...`);
+                this.setStatus(`${done} of ${total} done`);
             });
             this.lastSweep = result;
             this.renderCandidates(result);
-            this.setStatus(`Ranked ${result.candidates.length} takes in ${result.totalElapsedMs} ms`);
+            this.setStatus(`${result.candidates.length} variations in ${(result.totalElapsedMs / 1000).toFixed(1)} s`);
         } catch (err) {
-            this.setStatus(`Sweep failed: ${err.message}`);
+            this.setStatus(`Failed: ${err.message}`);
         } finally {
             this.running = false;
             this.runBtn.disabled = false;
@@ -103,7 +117,7 @@ class SweepModal {
         }
         result.candidates.forEach((cand, rank) => {
             const card = document.createElement('div');
-            card.className = 'sweep-card' + (rank === 0 ? ' winner' : '');
+            card.className = 'sweep-card' + (rank === 0 && cand.score != null ? ' winner' : '');
 
             const cv = document.createElement('canvas');
             cv.className = 'sweep-canvas';
@@ -113,20 +127,21 @@ class SweepModal {
                 drawRgbaTo2DCanvas(cv, cand.rgba, cand.width, cand.height);
             }
 
-            const scorePct = cand.score != null ? `${(cand.score * 100).toFixed(1)}%` : '—';
-            const badgeColor = rank === 0 ? '#f59e0b' : '#34d399';
-            const badgeText = rank === 0 ? `#1 WINNER · ${scorePct}` : `#${rank + 1} · ${scorePct}`;
+            const scored = cand.score != null;
+            const badge = scored
+                ? `<span class="badge ${rank === 0 ? 'warn' : ''}">${rank === 0 ? 'Best · ' : ''}${(cand.score * 100).toFixed(0)}%</span>`
+                : '';
 
             const footer = document.createElement('div');
             footer.className = 'sweep-card-foot';
             footer.innerHTML = `
                 <div class="mod-card-head">
-                    <span style="color:var(--ink)">${escapeHtml(cand.label)}</span>
-                    <span class="badge" style="background:${badgeColor}24;color:${badgeColor}">${badgeText}</span>
+                    <span>${escapeHtml(String(cand.label).replace('=', ' '))}</span>
+                    ${badge}
                 </div>
                 <div class="critic-row">
-                    <span>${cand.elapsedMs} ms</span>
-                    <button class="btn btn-sm btn-primary" data-promote>Promote to Stage</button>
+                    <span>${(cand.elapsedMs / 1000).toFixed(1)} s</span>
+                    <button class="btn btn-sm btn-primary" data-promote>Use this one</button>
                 </div>
             `;
             footer.querySelector('[data-promote]').addEventListener('click', () => {

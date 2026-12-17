@@ -13,7 +13,7 @@ ensureTensorInit();
 
 const registry = createDefaultRegistry();
 const store = new ModelStore();
-const hwInit = probeLocalHardware('local', 'Local Machine');
+const hwInit = probeLocalHardware('local', 'This machine');
 const primaryBudget = hwInit.devices[0] ? hwInit.devices[0].budgetBytes : 8 * 1024 * 1024 * 1024;
 const weightCache = new WeightResidencyCache({ budgetBytes: primaryBudget });
 const executor = new FlowExecutor({ registry, store, weightCache });
@@ -66,7 +66,7 @@ self.onmessage = async (ev) => {
 
     try {
         if (method === 'probe') {
-            const hw = probeLocalHardware('local', 'Local Machine');
+            const hw = probeLocalHardware('local', 'This machine');
             sendResponse(reqId, {
                 hardware: hw,
                 cache: weightCache.summary(),
@@ -145,7 +145,7 @@ self.onmessage = async (ev) => {
                     packedResults[nid][pname] = packMediaForWorkerTransfer(mval, transfers, false);
                 }
             }
-            const hw = probeLocalHardware('local', 'Local Machine');
+            const hw = probeLocalHardware('local', 'This machine');
             sendResponse(reqId, {
                 runId: execRes.runId,
                 cancelled: execRes.cancelled,

@@ -136,15 +136,16 @@ function createStarterFlow(template = 'create-image', preferredModel = null) {
         g.addEdge({ fromNode: nGen.id, fromPort: 'image', toNode: nGrade.id, toPort: 'image' });
         g.stage.primaryNodeId = nGrade.id;
         g.promoted = [
-            { nodeId: nLoad.id, key: 'path', label: 'Source Image Path' },
+            { nodeId: nGen.id, key: 'prompt', label: 'What to change', role: 'prompt' },
+            { nodeId: nLoad.id, key: 'path', label: 'Photo', role: 'source' },
             { nodeId: nGen.id, key: 'model', label: 'Model' },
-            { nodeId: nGen.id, key: 'prompt', label: 'Edit Instruction' },
-            { nodeId: nGen.id, key: 'resolution', label: 'Resolution' },
-            { nodeId: nGen.id, key: 'steps', label: 'Steps' },
-            { nodeId: nGen.id, key: 'guidance', label: 'Guidance' },
+            { nodeId: nGen.id, key: 'resolution', label: 'Size' },
             { nodeId: nGen.id, key: 'seed', label: 'Seed' },
-            { nodeId: nGrade.id, key: 'exposure', label: 'Exposure (EV)' },
-            { nodeId: nGrade.id, key: 'contrast', label: 'Contrast' },
+            { nodeId: nGen.id, key: 'steps', label: 'Steps', advanced: true, hint: 'More steps refine detail; each one adds time.' },
+            { nodeId: nGen.id, key: 'guidance', label: 'Prompt strength', advanced: true, hint: 'How closely the edit follows your words.' },
+            { nodeId: nGrade.id, key: 'exposure', label: 'Exposure', group: 'look' },
+            { nodeId: nGrade.id, key: 'contrast', label: 'Contrast', group: 'look' },
+            { nodeId: nGrade.id, key: 'saturation', label: 'Saturation', group: 'look' },
         ];
         return g;
     }
@@ -167,12 +168,12 @@ function createStarterFlow(template = 'create-image', preferredModel = null) {
         });
         g.stage.primaryNodeId = nTts.id;
         g.promoted = [
-            { nodeId: nTts.id, key: 'model', label: 'Voice Model' },
-            { nodeId: nTts.id, key: 'script', label: 'Script' },
-            { nodeId: nTts.id, key: 'instruct', label: 'Voice Description' },
+            { nodeId: nTts.id, key: 'script', label: 'Script', role: 'prompt' },
+            { nodeId: nTts.id, key: 'instruct', label: 'Voice', hint: 'Describe who is speaking and how: age, tone, pace, mood.' },
+            { nodeId: nTts.id, key: 'model', label: 'Voice model' },
             { nodeId: nTts.id, key: 'language', label: 'Language' },
-            { nodeId: nTts.id, key: 'temperature', label: 'Expressiveness' },
-            { nodeId: nTts.id, key: 'seed', label: 'Seed' },
+            { nodeId: nTts.id, key: 'temperature', label: 'Expressiveness', hint: 'Low is steady and even; high is livelier and less predictable.' },
+            { nodeId: nTts.id, key: 'seed', label: 'Seed', advanced: true },
         ];
         return g;
     }
@@ -218,13 +219,13 @@ function createStarterFlow(template = 'create-image', preferredModel = null) {
         g.addEdge({ fromNode: nGen.id, fromPort: 'image', toNode: nUp.id, toPort: 'image' });
         g.stage.primaryNodeId = nUp.id;
         g.promoted = [
-            { nodeId: nDir.id, key: 'model', label: 'LLM Model' },
-            { nodeId: nDir.id, key: 'brief', label: 'Creative Brief' },
-            { nodeId: nDir.id, key: 'tone', label: 'Direction Style' },
-            { nodeId: nGen.id, key: 'model', label: 'Image Model' },
-            { nodeId: nGen.id, key: 'resolution', label: 'Resolution' },
-            { nodeId: nGen.id, key: 'steps', label: 'Steps' },
+            { nodeId: nDir.id, key: 'brief', label: 'Your idea', role: 'prompt' },
+            { nodeId: nDir.id, key: 'tone', label: 'Style' },
+            { nodeId: nGen.id, key: 'model', label: 'Image model' },
+            { nodeId: nGen.id, key: 'resolution', label: 'Size' },
             { nodeId: nGen.id, key: 'seed', label: 'Seed' },
+            { nodeId: nDir.id, key: 'model', label: 'Writer model', advanced: true, hint: 'The language model that expands your idea into art direction.' },
+            { nodeId: nGen.id, key: 'steps', label: 'Steps', advanced: true, hint: 'More steps refine detail; each one adds time.' },
         ];
         return g;
     }
@@ -251,16 +252,18 @@ function createStarterFlow(template = 'create-image', preferredModel = null) {
             blueprint: 'scene3d.triposplat',
             title: 'TripoSplat 3D',
             x: 420, y: 120,
-            params: { model: 'triposplat', steps: 12, numGaussians: '65536' },
+            params: { model: 'triposplat', steps: 12, numGaussians: '131072', removeBackground: true },
         });
         g.addEdge({ fromNode: nGen.id, fromPort: 'image', toNode: n3d.id, toPort: 'image' });
         g.stage.primaryNodeId = n3d.id;
         g.promoted = [
-            { nodeId: nGen.id, key: 'model', label: 'Concept Model' },
-            { nodeId: nGen.id, key: 'prompt', label: 'Subject Prompt' },
+            { nodeId: nGen.id, key: 'prompt', label: 'Describe the object', role: 'prompt' },
+            { nodeId: nGen.id, key: 'model', label: 'Picture model', hint: 'Pictures the object first; the 3D model is built from that picture.' },
             { nodeId: nGen.id, key: 'seed', label: 'Seed' },
-            { nodeId: n3d.id, key: 'steps', label: '3D Flow Steps' },
-            { nodeId: n3d.id, key: 'numGaussians', label: 'Gaussian Count' },
+            { nodeId: n3d.id, key: 'numGaussians', label: 'Point count' },
+            { nodeId: n3d.id, key: 'removeBackground', label: 'Remove background' },
+            { nodeId: n3d.id, key: 'steps', label: 'Detail steps', advanced: true },
+            { nodeId: nGen.id, key: 'steps', label: 'Picture steps', advanced: true },
         ];
         return g;
     }
@@ -362,16 +365,17 @@ function createStarterFlow(template = 'create-image', preferredModel = null) {
     g.addEdge({ fromNode: nGen.id, fromPort: 'image', toNode: nGrade.id, toPort: 'image' });
     g.stage.primaryNodeId = nGrade.id;
     g.promoted = [
+        { nodeId: nGen.id, key: 'prompt', label: 'Prompt', role: 'prompt' },
         { nodeId: nGen.id, key: 'model', label: 'Model' },
-        { nodeId: nGen.id, key: 'prompt', label: 'Prompt' },
-        { nodeId: nGen.id, key: 'resolution', label: 'Resolution' },
-        { nodeId: nGen.id, key: 'steps', label: 'Steps' },
-        { nodeId: nGen.id, key: 'guidance', label: 'Guidance' },
+        { nodeId: nGen.id, key: 'resolution', label: 'Size' },
         { nodeId: nGen.id, key: 'seed', label: 'Seed' },
-        { nodeId: nGrade.id, key: 'exposure', label: 'Exposure (EV)' },
-        { nodeId: nGrade.id, key: 'contrast', label: 'Contrast' },
-        { nodeId: nGrade.id, key: 'saturation', label: 'Saturation' },
-        { nodeId: nGrade.id, key: 'vignette', label: 'Vignette' },
+        { nodeId: nGen.id, key: 'negative', label: 'Avoid', advanced: true, hint: 'Things to keep out of the picture.' },
+        { nodeId: nGen.id, key: 'steps', label: 'Steps', advanced: true, hint: 'More steps refine detail; each one adds time.' },
+        { nodeId: nGen.id, key: 'guidance', label: 'Prompt strength', advanced: true, hint: 'How closely the picture follows your words.' },
+        { nodeId: nGrade.id, key: 'exposure', label: 'Exposure', group: 'look' },
+        { nodeId: nGrade.id, key: 'contrast', label: 'Contrast', group: 'look' },
+        { nodeId: nGrade.id, key: 'saturation', label: 'Saturation', group: 'look' },
+        { nodeId: nGrade.id, key: 'vignette', label: 'Vignette', group: 'look' },
     ];
     return g;
 }

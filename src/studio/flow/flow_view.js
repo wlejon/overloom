@@ -35,8 +35,8 @@ class FlowView {
                         <button class="btn btn-sm" id="flow-fit" title="Fit Flow to View">Fit</button>
                     </div>
                 </div>
-                <span style="font-family:var(--mono);font-size:11px;color:var(--ink-muted)" id="flow-hint">
-                    Drag background to pan · Click wire to unplug · Double-click node for Glass Box
+                <span style="font-size:11.5px;color:var(--ink-muted)" id="flow-hint">
+                    Drag the background to pan · Click a wire to unplug it · Double-click a step to edit its shader
                 </span>
             </div>
             <div class="flow-canvas-wrap" id="flow-wrap">
@@ -132,12 +132,12 @@ class FlowView {
         if (!el) return;
         el.classList.toggle('running', statusObj.state === 'running');
         el.classList.toggle('cached', statusObj.state === 'cached');
+        el.classList.toggle('error', statusObj.state === 'error');
         const badge = el.querySelector('.node-status-tag');
         if (badge) {
-            if (statusObj.state === 'running') { badge.textContent = 'RUN'; badge.style.color = '#f59e0b'; }
-            else if (statusObj.state === 'cached') { badge.textContent = 'CACHE'; badge.style.color = '#38bdf8'; }
-            else if (statusObj.state === 'done') { badge.textContent = `${statusObj.ms || 0}ms`; badge.style.color = '#34d399'; }
-            else { badge.textContent = ''; }
+            const s = describeStatus(statusObj);
+            badge.textContent = s.text;
+            badge.style.color = s.color;
         }
     }
 
@@ -161,16 +161,18 @@ class FlowView {
             };
             const mod = getModalityInfo(bp.modality);
             const route = this.routePlan[node.id];
+            const nameOf = (id) => (this.callbacks.labelForNode ? this.callbacks.labelForNode(id) : id);
             const routeText = route
-                ? `${route.nodeId}:dev${route.deviceIndex}${route.warmHit ? ' ★' : ''}`
-                : (node.placement && node.placement.mode === 'pin' ? `pin:${node.placement.nodeId}` : 'auto');
+                ? `Ran on ${nameOf(route.nodeId)}${route.warmHit ? ' · warm' : ''}`
+                : (node.placement && node.placement.mode === 'pin' ? `Pinned to ${nameOf(node.placement.nodeId)}` : 'Runs where it fits best');
             const st = this.nodeStatuses.get(node.id);
 
             const el = document.createElement('div');
             el.className = 'flow-node'
                 + (node.id === selectedNodeId ? ' selected' : '')
                 + (st && st.state === 'running' ? ' running' : '')
-                + (st && st.state === 'cached' ? ' cached' : '');
+                + (st && st.state === 'cached' ? ' cached' : '')
+                + (st && st.state === 'error' ? ' error' : '');
             el.dataset.nodeId = node.id;
             el.style.left = `${node.x}px`;
             el.style.top = `${node.y}px`;
@@ -197,16 +199,10 @@ class FlowView {
                 if (this.callbacks.onGlassBox) this.callbacks.onGlassBox(node.id);
             });
 
-            const statusStr = st
-                ? (st.state === 'running' ? 'RUN' : (st.state === 'cached' ? 'CACHE' : `${st.ms || 0}ms`))
-                : '';
-            const statusCol = st
-                ? (st.state === 'running' ? '#f59e0b' : (st.state === 'cached' ? '#38bdf8' : '#34d399'))
-                : 'var(--ink-muted)';
-
+            const status = describeStatus(st);
             const routeBar = document.createElement('div');
             routeBar.className = 'flow-node-route';
-            routeBar.innerHTML = `<span>${escapeHtml(routeText)}</span><span class="node-status-tag" style="color:${statusCol}">${statusStr}</span>`;
+            routeBar.innerHTML = `<span>${escapeHtml(routeText)}</span><span class="node-status-tag" style="color:${status.color}">${status.text}</span>`;
 
             const ports = document.createElement('div');
             ports.className = 'flow-ports';
@@ -259,7 +255,7 @@ class FlowView {
 
     _onClickOutputPort(nodeId, portName) {
         this.pendingSource = { nodeId, portName };
-        this.hintEl.textContent = `Wiring ${nodeId}.${portName} — click a compatible input port...`;
+        this.hintEl.textContent = `Connecting from ${portName}: click a matching input`;
         this.render(this.graph, this.selectedNodeId, this.routePlan);
     }
 
@@ -267,7 +263,7 @@ class FlowView {
         if (!this.pendingSource) return;
         const src = this.pendingSource;
         this.pendingSource = null;
-        this.hintEl.textContent = 'Drag background to pan · Click wire to unplug · Double-click node for Glass Box';
+        this.hintEl.textContent = 'Drag the background to pan · Click a wire to unplug it · Double-click a step to edit its shader';
         if (this.callbacks.onWire) this.callbacks.onWire(src.nodeId, src.portName, nodeId, portName);
     }
 
@@ -337,6 +333,15 @@ class FlowView {
             });
         });
     }
+}
+
+function describeStatus(st) {
+    if (!st) return { text: '', color: 'var(--ink-muted)' };
+    if (st.state === 'running') return { text: 'running', color: '#f59e0b' };
+    if (st.state === 'cached') return { text: 'reused', color: '#38bdf8' };
+    if (st.state === 'error') return { text: 'failed', color: '#fb7185' };
+    const ms = st.ms || 0;
+    return { text: ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${ms} ms`, color: '#34d399' };
 }
 
 function escapeHtml(s) {

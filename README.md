@@ -1,14 +1,12 @@
 # Overloom
 
-Overloom is a multi-modal AI synthesis and creative studio built on [`bro`](https://github.com/wlejon/bro). Create and edit images, synthesize natural speech, reconstruct 3D Gaussian Splats, and direct prompts with local or remote GPUs from one unified Stage and Flow workspace.
+Overloom is a multi-modal AI studio built on [`bro`](https://github.com/wlejon/bro). Make and edit images, speech and 3D models with models on your own GPU or on GPU servers you connect, from one window.
 
-![Overloom Stage](docs/screenshots/stage.png)
+![Image to 3D on the Stage](docs/screenshots/stage.png)
 
 ## Quick Start
 
-Overloom runs on Linux, macOS, and Windows using [`bro`](https://github.com/wlejon/bro).
-
-### Run Locally
+Overloom runs on Linux, macOS and Windows on [`bro`](https://github.com/wlejon/bro).
 
 **Linux / macOS:**
 ```bash
@@ -22,62 +20,73 @@ git clone https://github.com/wlejon/overloom.git
 .\bro\build\Release\bro.exe --grant declared .\overloom
 ```
 
-Overloom opens onto a clean Stage using your local GPU (Vulkan, CUDA, or Metal) or CPU.
+### GPU servers
 
-### Connect to a Remote GPU
-
-Run the same app in headless server mode on any machine with a GPU:
+Run the same app as a headless server on any machine with a GPU:
 
 ```bash
 bro-server --grant declared ./overloom -- --host 0.0.0.0 --port 7740 --token your-secret
 ```
 
-Then in the windowed app on your desktop or laptop:
-1. Click the hardware badge in the top-right corner to open **Compute Fabric & Models**.
-2. Enter `ws://<gpu-host>:7740` (or `ws://127.0.0.1:7740` over an SSH tunnel), enter your token, and click **Connect**.
-3. Pick any installed model from the **Model** dropdown (models on connected servers are automatically discovered and routed to the machine that holds them).
-4. Click **Run** to execute heavy models on the remote GPU while live grading and presentation stay instant on your local machine.
+In the windowed app, click the status pill at the top right to open **Servers & Models**, enter `host:7740` and the token, and click **Connect**. Servers you add are remembered and reconnect on their own at launch and after a dropped connection. Models on a connected server appear in each workspace's model list with the machine they're on; with **Run heavy models on a server when one is connected** on (the default), heavy steps run there while the Look and the Stage stay on your machine.
+
+![Servers & Models](docs/screenshots/servers.png)
 
 ## Using Overloom
 
-### Workspaces & Modality-Native Stage
-Switch workspaces from the top-left menu:
-- **Create Image**: Generate images with **Qwen-Image 2.1**, **Sana 1.6B / 600M**, **FLUX.1**, or **PixArt-Sigma**, with real-time GPU color grading, **Mask Brush**, **Compare Wipe**, and **Takes**.
-- **Edit Image (Qwen-Image 2.1)**: Drop any PNG onto the window and describe the edit in natural language.
-- **Voice & Speech (Qwen3-TTS)**: Synthesize studio speech with natural-language voice design, waveform preview, playback, and 16-bit WAV export.
-- **LLM-Directed Image**: Expand brief concepts into detailed art direction with **Qwen3** before generating and upscaling.
-- **Image to 3D (TripoSplat)**: Reconstruct 3D Gaussian Splats (`.ply`) from a single image.
+### Workspaces
 
-![Overloom Voice & Speech](docs/screenshots/voice.png)
+Click the workspace name at the top left (or press `W`) to choose what to make. Each workspace card says what it needs and whether a connected machine has it. Switching keeps every workspace's takes and settings.
 
-### Branch & Cull Sweeps
-Open **Sweep (4x)** to generate variations across seeds, guidance, or exposure, compare candidates side by side, and promote your favorite straight to the Stage.
+![Choosing a workspace](docs/screenshots/launcher.png)
 
-![Overloom Sweep Explorer](docs/screenshots/sweep.png)
+- **Create Image**: describe a picture and generate it with Qwen-Image 2.1, Sana or PixArt-Sigma, then adjust its Look, paint a mask, compare before and after, and make variations.
+- **Edit Image**: drop in a photo and describe the change (Qwen-Image 2.1).
+- **Voice & Speech**: write a script, describe the voice, and play or export the speech (Qwen3-TTS).
+- **Directed Image**: give a short idea; a language model writes the full art direction and the image follows.
+- **Image to 3D**: describe an object; it is pictured, cut out of its backdrop and rebuilt as a 3D Gaussian splat you can orbit on the Stage and export as `.ply` (TripoSplat).
 
-### Flow Patchbay & Glass Box
-Switch to **Flow** (or **Split** to see Stage and Flow side by side) to add instruments, drag wires between compatible ports, pin any step to a specific GPU, or double-click an instrument to open its **Glass Box** and live-edit `.bk` GPU shaders directly.
+![Create Image](docs/screenshots/create-image.png)
 
-![Overloom Flow and Glass Box](docs/screenshots/flow.png)
+### The Stage
 
-### Projects & Provenance
-- **Takes**: Click **Fork** to branch into a new Take without overwriting your work. Click any Take in the bottom strip to restore its exact state.
-- **PNG & Project Files**: Export PNGs with full embedded project provenance, or drop an exported PNG or `.overloom.json` project back onto the window to reopen and continue from it.
-- **Model Discovery**: Point Overloom at existing local checkpoints via `OVERLOOM_MODELS_DIR` or `bro`'s model directories, or connect to a remote GPU server.
+- Results fill the Stage. Images fit the window: scroll to zoom about the cursor, drag to pan, double-click or `F` for fit and 1:1. 3D models turn slowly until you drag to orbit (right-drag pans, scroll zooms, double-click reframes).
+- The prompt (or script) sits under the Stage; `Ctrl+Enter` runs.
+- While a run goes, a panel shows each step, where it runs, its progress and the elapsed time, with **Cancel** (or `Esc`). A run that fails shows what failed and why, with **Try again** and **Show in Flow**.
+- **Look** settings (exposure, contrast, saturation, vignette) change the shown image at once on the GPU, also for images made on a server, without running again.
+- Every run is kept as a take in the strip under the Stage. Picking one shows its result and puts its settings back without running anything; **Vary** (`V`) runs again with a new seed.
+
+![Voice & Speech](docs/screenshots/voice.png)
+
+### Flow
+
+Switch to **Flow** (or **Split** for the Stage and Flow side by side) to see every step and where it ran, add steps, wire ports, pin a step to a machine, choose which step the Stage shows, and edit the GPU grade's `.bk` shader live.
+
+![Stage and Flow side by side](docs/screenshots/flow.png)
+
+### Projects and export
+
+- **Export** (`Ctrl+E`) asks where to save: PNG with the project embedded, WAV for speech, PLY for 3D models.
+- **Save** (`Ctrl+S`) writes an `.overloom.json` project. Drop a project or an exported PNG onto the window to reopen it; drop a plain photo to edit it.
+- Overloom finds local checkpoints through `OVERLOOM_MODELS_DIR` and `bro`'s model directories.
 
 ## Shortcuts
 
 | Key | Action |
 | --- | --- |
 | `Space` | Run |
+| `Esc` | Close the open panel, or cancel the run |
+| `V` | Run again with a new seed |
+| `W` | Choose a workspace |
 | `1` / `2` / `3` | Stage / Split / Flow |
-| `F` | Fork new Take |
-| `M` | Toggle Mask Brush |
-| `C` | Toggle Compare Wipe |
-| `Ctrl+K` | Command Palette |
-| `Ctrl+S` | Save project |
+| `F` | Fit the image, or reframe the 3D model |
+| `M` / `C` | Mask brush / compare before and after |
+| `P` | Play or pause speech |
+| `/` | Edit the prompt |
+| `Ctrl+K` | Command palette |
+| `Ctrl+S` / `Ctrl+Shift+S` | Save project / save as |
+| `Ctrl+E` | Export |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / Redo |
-| `Esc` | Close modal or drawer |
 
 ## License
 

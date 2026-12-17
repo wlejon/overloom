@@ -10,6 +10,7 @@ const { FlowExecutor } = require('./executor.js');
 const { createDefaultRegistry } = require('../models/registry.js');
 const { base64ToBytes, bytesToBase64, serializeMediaForWire } = require('./remote_server.js');
 const { FlowGraph } = require('../ir/graph.js');
+const { decodeSplatCloud } = require('../ir/splat_cloud.js');
 
 function decodeRemoteMedia(mediaValue) {
     if (!mediaValue || typeof mediaValue !== 'object') return mediaValue;
@@ -53,6 +54,10 @@ function decodeRemoteMedia(mediaValue) {
             samples: new Float32Array(raw.buffer, raw.byteOffset, Math.floor(raw.byteLength / 4)),
         });
         delete out.payload.pcmBase64;
+    }
+    if (out.payload && out.payload.cloudWire) {
+        out.payload = Object.assign({}, out.payload, { cloud: decodeSplatCloud(out.payload.cloudWire, base64ToBytes) });
+        delete out.payload.cloudWire;
     }
     return out;
 }
@@ -138,7 +143,7 @@ class DirectLocalTransport {
         this.nodeId = 'local';
         this.registry = opts.registry || createDefaultRegistry();
         this.store = opts.store || new ModelStore();
-        const hw = probeLocalHardware('local', 'Local Machine');
+        const hw = probeLocalHardware('local', 'This machine');
         this.weightCache = opts.weightCache || new WeightResidencyCache({
             budgetBytes: hw.devices[0] ? hw.devices[0].budgetBytes : 8 * 1024 * 1024 * 1024,
         });
@@ -151,7 +156,7 @@ class DirectLocalTransport {
     }
 
     async start() {
-        return { hardware: probeLocalHardware('local', 'Local Machine'), blueprints: this.registry.describeAll() };
+        return { hardware: probeLocalHardware('local', 'This machine'), blueprints: this.registry.describeAll() };
     }
 
     onEvent(fn) {
@@ -168,7 +173,7 @@ class DirectLocalTransport {
     async call(method, params = {}) {
         if (method === 'probe') {
             return {
-                hardware: probeLocalHardware('local', 'Local Machine'),
+                hardware: probeLocalHardware('local', 'This machine'),
                 cache: this.weightCache.summary(),
                 blueprints: this.registry.describeAll(),
             };
@@ -213,7 +218,7 @@ class DirectLocalTransport {
                 cancelled: execRes.cancelled,
                 metrics: execRes.metrics,
                 results: packed,
-                hardware: probeLocalHardware('local', 'Local Machine'),
+                hardware: probeLocalHardware('local', 'This machine'),
                 cache: this.weightCache.summary(),
             };
         }
@@ -495,12 +500,9 @@ class FabricHub {
      * Routes every node in the FlowGraph using HardwareRouter and executes it across
      * local zero-copy GPU and/or connected remote bro-server peers (including hybrid splits).
      */
-    async runFlow(graphOrJson, opts = {}) {
-        const graph = graphOrJson instanceof FlowGraph ? graphOrJson : FlowGraph.fromJSON(graphOrJson);
-        const runId = opts.runId || `run_${Date.now().toString(36)}`;
-        const order = graph.topoSort(opts.targetNodeIds || null);
-
-        // Compute routing plan for every node in topo order.
+    /** Where each node of `graph` would run now: { order, routePlan: { nodeId: route } }. */
+    planRoutes(graph, targetNodeIds = null) {
+        const order = graph.topoSort(targetNodeIds || null);
         const routePlan = {};
         for (const nid of order) {
             const irNode = graph.getNode(nid);
@@ -508,12 +510,18 @@ class FabricHub {
             const upstreamNodeIds = graph.incomingEdges(nid)
                 .filter((e) => !e.loop && routePlan[e.fromNode])
                 .map((e) => routePlan[e.fromNode].nodeId);
-
             routePlan[nid] = this.router.routeNode(irNode, bp, {
                 upstreamNodeIds,
                 preferRemoteForModels: this.preferRemoteForModels,
             });
         }
+        return { order, routePlan };
+    }
+
+    async runFlow(graphOrJson, opts = {}) {
+        const graph = graphOrJson instanceof FlowGraph ? graphOrJson : FlowGraph.fromJSON(graphOrJson);
+        const runId = opts.runId || `run_${Date.now().toString(36)}`;
+        const { order, routePlan } = this.planRoutes(graph, opts.targetNodeIds || null);
 
         // Fast path: all nodes routed to one single execution node (either local or one remote).
         const uniqueTargets = new Set(Object.values(routePlan).map((r) => r.nodeId));

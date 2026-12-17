@@ -1,149 +1,188 @@
-// Overloom Comprehensive Interactive & Visual UI Verification.
-// Exercises modern SOTA Image Creation (Sana / Qwen-Image 2.1), Mask Brush, Compare Wipe,
-// Branch & Cull Sweep Grid, Flow Patchbay + Glass Box (.bk GPU kernel), Voice & Speech (Qwen3-TTS),
-// Command Palette, Undo/Redo, Save Project, and Compute Drawer — capturing screenshots of every state.
-// Run: bro-headless --grant declared . tests/test_ui_visual.js
+// Overloom Studio UI tour: drives the studio the way a person does and screenshots each state.
+//
+// Without a server it covers what runs with no model weights: the shell, the workspace launcher,
+// Servers & Models, the command palette, a missing-model empty state, a failed run's error card,
+// and the procedural studio flow (image Stage, live Look, mask brush, compare, takes, undo/redo,
+// project save and reopen).
+// With a server it also runs Create Image, Voice & Speech and Image to 3D there, cancels a run,
+// and checks a remote image re-grades live and the 3D model arrives as an orbitable splat.
+//
+// Run: bro-headless --grant declared . tests/test_ui_visual.js [-- --server ws://host:7740 --token T --out DIR]
 
 'use strict';
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const outDir = (typeof process !== 'undefined' && process.env && process.env.OVERLOOM_SCREENSHOT_DIR)
-    ? process.env.OVERLOOM_SCREENSHOT_DIR
-    : path.join(os.tmpdir(), 'overloom-ui-screenshots');
+const { createStarterFlow } = require('../src/models/registry.js');
+
+function arg(name, fallback) {
+    const a = typeof scriptArgs !== 'undefined' ? scriptArgs : [];
+    const i = a.indexOf(name);
+    return i >= 0 && i + 1 < a.length ? a[i + 1] : fallback;
+}
+const serverUrl = arg('--server', null);
+const token = arg('--token', '');
+const outDir = arg('--out', path.join(os.tmpdir(), 'overloom-ui-screenshots'));
 fs.mkdirSync(outDir, { recursive: true });
 
-// 1. Wait for clean boot into Create Image workspace
-assert(waitUntil(() => {
-    return window.__overloom &&
-           window.__overloom.graph &&
-           window.__overloom.hub &&
-           window.__overloom.hub.blueprints.size > 0;
-}, 15000), 'Overloom Studio booted cleanly');
+function shot(name) {
+    flush();
+    sleep(60);
+    flush();
+    screenshot(path.join(outDir, `${name}.png`));
+}
+function visible(sel) {
+    const el = document.querySelector(sel);
+    return Boolean(el && el.classList.contains('visible'));
+}
 
+assert(waitUntil(() => window.__overloom && window.__overloom.session && window.__overloom.hub.blueprints.size > 0, 40000),
+    'studio booted');
 const app = window.__overloom;
+// The test shares the app's settings: set the person's saved servers aside and put them back at the end.
+const savedServers = JSON.parse(JSON.stringify(app.connections.servers));
+for (const s of app.connections.list()) app.connections.forget(s.url);
+app.openWorkspace('create-image');
 
-// Verify modern model catalog excludes ancient SD 1.5 from primary dropdown
-const imgModels = app._collectInstalledModels('image');
-assert(!imgModels.some((m) => m.id === 'lcm-dreamshaper'), 'SD 1.5 legacy must not appear in primary image model dropdown');
-console.log(`[ok] Booted Create Image with ${imgModels.length} modern image models: ${imgModels.map((m) => m.id).join(', ')}`);
+// ── Shell ────────────────────────────────────────────────────────────────────
+const haveImageModel = app.collectInstalledModels('image').length > 0;
+if (!haveImageModel) {
+    assert(document.querySelector('.empty-state') && document.querySelector('.empty-state').textContent.includes('needs an image model'),
+        'a workspace with no model says what it needs');
+}
+shot('01_create_image_start');
 
-// Use fast modern Sana 600M for crisp real photo generation on Stage
-if (imgModels.some((m) => m.id === 'sana-600m')) {
-    app.graph.setNodeParam('gen_1', 'model', 'sana-600m');
-    app.graph.setNodeParam('gen_1', 'resolution', '512x512');
-    app.graph.setNodeParam('gen_1', 'steps', 10);
-    app.graph.setNodeParam('gen_1', 'guidance', 4.5);
-    app.graph.setNodeParam('gen_1', 'seed', 42);
-    app._renderInspector();
+app.openLauncher();
+assert(app.launcher.isOpen(), 'launcher opens');
+assert(document.querySelectorAll('.launcher-card').length === 5, 'launcher lists the five workspaces');
+shot('02_launcher');
+app._closeTopOverlay();
+assert(!app.launcher.isOpen(), 'Esc closes the launcher');
+
+app.openCompute();
+assert(app.computeDrawer.isOpen(), 'Servers & Models opens');
+shot('03_servers_and_models');
+app._closeTopOverlay();
+
+app.openCommandPalette();
+assert(app.cmdPalette.isOpen(), 'command palette opens');
+shot('04_command_palette');
+app._closeTopOverlay();
+
+// A run whose model is nowhere fails with an error card on the Stage, not a vanishing toast.
+if (!haveImageModel && !serverUrl) {
     app.runFlow({ recordTake: true });
-    assert(waitUntil(() => {
-        return app.runningId === null &&
-               app.graph.takes.length >= 1 &&
-               app.lastResults &&
-               app.lastResults.grade_1;
-    }, 90000), 'Create Image (Sana 600M) generated Take 1');
-} else {
-    // Fallback for hosts without local weights: run multimodal-studio
-    app.loadTemplate('multimodal-studio');
-    app.runFlow({ recordTake: true });
-    assert(waitUntil(() => app.runningId === null && app.lastResults && app.lastResults.grade_1, 15000),
-        'Fallback studio flow rendered');
+    assert(waitUntil(() => !app.runs.running && visible('.error-card'), 30000), 'a failed run shows the error card');
+    shot('05_run_error');
+    app.stageView.hideError();
 }
 
-flush();
-sleep(80);
-flush();
-screenshot(`${outDir}/01_stage.png`);
-console.log('[ok] Captured 01_stage.png');
-
-// 2. Mask Brush direct painting on Stage + screenshot
-app.stageView.toggleMaskMode(true);
-app.stageView.paintMaskStroke(0.50, 0.45, 9, false);
-app.stageView.paintMaskStroke(0.56, 0.50, 7, false);
-app.stageView.paintMaskStroke(0.42, 0.52, 6, false);
-flush();
-sleep(80);
-flush();
-screenshot(`${outDir}/02_stage_mask_brush.png`);
-app.stageView.toggleMaskMode(false);
-
-// Verify Undo / Redo on graph edit (adding a node cleanly)
-const prevNodes = app.graph.nodes.size;
-app._addInstrument('image.upscale_sharp');
-assert(app.graph.nodes.size === prevNodes + 1, 'Added Upscale instrument');
-assert(app.undo() === true && app.graph.nodes.size === prevNodes, 'Undo removed Upscale instrument');
-assert(app.redo() === true && app.graph.nodes.size === prevNodes + 1, 'Redo restored Upscale instrument');
-assert(app.undo() === true && app.graph.nodes.size === prevNodes, 'Undo returned to clean graph');
-
-// 3. Before / After Compare Wipe (tweak exposure to make diff visible)
-app.graph.setNodeParam('grade_1', 'exposure', 0.35);
-app.graph.setNodeParam('grade_1', 'contrast', 1.18);
+// ── Procedural studio flow (no weights) ──────────────────────────────────────
+app.graph = createStarterFlow('multimodal-studio');
+app.session.outputs.clear();
+app._renderAll();
 app.runFlow({ recordTake: true });
-assert(waitUntil(() => app.runningId === null && app.graph.takes.length >= 2, 15000), 'Re-graded Take 2 cleanly (cached gen_1)');
-app.stageView.toggleCompareMode(true);
-app.stageView.setCompareSplit(0.48);
-flush();
-sleep(80);
-flush();
-screenshot(`${outDir}/03_stage_compare_wipe.png`);
-app.stageView.toggleCompareMode(false);
+assert(waitUntil(() => !app.runs.running && app.session.shown && app.session.shown.output.kind === 'image', 60000),
+    'studio flow shows an image on the Stage');
+assert(app.graph.takes.length === 1, 'the run is kept as Take 1');
+assert(document.querySelectorAll('.take-card').length === 1, 'the filmstrip shows Take 1');
+shot('06_stage_image');
 
-// 4. Branch & Cull Sweep Explorer Modal (Exposure sweep uses cached gen_1 -> instant!)
-app.sweepModal.open();
-app.sweepModal.modeSel.value = 'exposure';
-app.sweepModal._triggerSweep();
-assert(waitUntil(() => !app.sweepModal.running && app.sweepModal.lastSweep && app.sweepModal.lastSweep.candidates.length === 4, 25000),
-    'Sweep Explorer ranked 4 candidates');
-flush();
-sleep(100);
-flush();
-screenshot(`${outDir}/04_sweep_grid.png`);
-app.sweepModal.close();
+// Look: a slider change is presented without a new take.
+const grade = app.graph.getNode('grade_1');
+app.editParam(grade, 'exposure', 0.9, { live: true });
+assert(waitUntil(() => app.graph.takes.length === 1 && !app.runs.running, 5000), 'a Look edit makes no new take');
+shot('07_look_brighter');
+app.undo();
+assert(Math.abs(app.graph.getNode('grade_1').params.exposure - 0.08) < 1e-6, 'undo restores exposure');
+app.redo();
+assert(Math.abs(app.graph.getNode('grade_1').params.exposure - 0.9) < 1e-6, 'redo reapplies it');
 
-// 5. Flow Patchbay + Fit View + Glass Box live .bk GPU kernel inspector
-app.setLens('flow');
-app.selectedNodeId = 'grade_1';
-app.glassBoxNodeId = 'grade_1';
-app.flowView.render(app.graph, 'grade_1', app.lastRoutePlan);
-app.flowView.fitToView();
-app._renderInspector();
-flush();
-sleep(120);
-flush();
-screenshot(`${outDir}/05_flow_glassbox.png`);
+// Mask brush and compare.
+app.stageView.tools.toggleMask(true);
+for (let t = 0; t <= 1; t += 0.1) app.stageView.tools.paintMaskStroke(0.3 + 0.35 * t, 0.4 + 0.15 * t);
+assert(app.stageView.tools.maskArray().some((v) => v > 0), 'the brush paints the mask');
+shot('08_mask_brush');
+app.stageView.tools.toggleMask(false);
+app.stageView.tools.toggleCompare(true);
+app.stageView.tools.setCompareSplit(0.5);
+shot('09_compare');
+app.stageView.tools.toggleCompare(false);
 
-// 6. Voice & Speech (Qwen3-TTS) Stage
-const audioModels = app._collectInstalledModels('audio');
+// A second take, then the first is shown again from what was kept (no re-run).
+app.vary();
+assert(waitUntil(() => !app.runs.running && app.graph.takes.length === 2, 60000), 'Vary makes Take 2');
+const runsBefore = app.runs.runCount || 0;
+app._selectTake(app.graph.takes[0].id);
+assert((app.runs.runCount || 0) === runsBefore, 'selecting a kept take does not run again');
+shot('10_two_takes');
+
+// Project save and reopen.
+const projPath = path.join(os.tmpdir(), `overloom-ui-test-${Date.now()}.overloom.json`);
+assert(app.saveProject(projPath) === projPath, 'project saves');
+app.openProject(projPath);
+assert(app.graph.getNode('field_1'), 'project reopens with its steps');
+fs.unlinkSync(projPath);
+
+// Flow lens shows where steps ran.
+app.setLens('split');
+shot('11_split_flow');
 app.setLens('stage');
-app.loadTemplate('voice-speech');
-if (audioModels.length > 0) {
-    const fastTts = audioModels.find((m) => m.id === 'qwen3-tts-0.6b-customvoice') || audioModels[0];
-    app.graph.setNodeParam('tts_1', 'model', fastTts.id);
-    app.graph.setNodeParam('tts_1', 'script', 'Welcome to Overloom. Every model runs on the best available hardware.');
-    app._renderInspector();
+
+// ── Server ───────────────────────────────────────────────────────────────────
+if (serverUrl) {
+    app.connections.connect(serverUrl, token);
+    assert(waitUntil(() => app.connections.summary().status === 'connected', 30000), `connected to ${serverUrl}`);
+    assert(app.connections.list().length === 1, 'the server is remembered');
+    app.openCompute();
+    shot('19_servers_connected');
+    app._closeTopOverlay();
+
+    app.loadTemplate('create-image'); // a fresh Create Image: the studio flow above replaced its graph
+    app.graph.setNodeParam('gen_1', 'steps', 8);
     app.runFlow({ recordTake: true });
-    assert(waitUntil(() => app.runningId === null && app.lastResults && app.lastResults.tts_1, 60000),
-        'Voice & Speech synthesized neural audio');
+    assert(waitUntil(() => visible('.run-overlay'), 15000), 'the run panel shows during a server run');
+    shot('20_server_running');
+    assert(waitUntil(() => !app.runs.running && app.session.shown && app.session.shown.output.kind === 'image', 180000),
+        'server image arrives');
+    shot('21_server_image');
+    app.editParam(app.graph.getNode('grade_1'), 'exposure', 1.0, { live: true });
+    shot('22_server_image_look');
+
+    // Cancel: the run stops and nothing is added.
+    const takes = app.graph.takes.length;
+    app.graph.setNodeParam('gen_1', 'seed', 7 + Math.floor(Math.random() * 1e6));
+    app.runFlow({ recordTake: true });
+    assert(waitUntil(() => app.runs.running, 5000), 'second run started');
+    app.runs.cancel();
+    assert(waitUntil(() => !app.runs.running, 30000), 'Cancel stops the run');
+    assert(app.graph.takes.length === takes, 'a cancelled run adds no take');
+
+    app.openWorkspace('voice-speech');
+    app.runFlow({ recordTake: true });
+    assert(waitUntil(() => !app.runs.running && app.session.shown && app.session.shown.output.kind === 'audio', 180000),
+        'speech arrives');
+    assert(app.session.shown.output.audio.durationSec > 1, 'speech has length');
+    shot('23_server_voice');
+
+    app.openWorkspace('image-to-3d');
+    app.runFlow({ recordTake: true });
+    assert(waitUntil(() => !app.runs.running && app.session.shown && app.session.shown.output.kind === 'scene3d', 600000),
+        '3D model arrives');
+    const scene = app.session.shown.output.scene;
+    assert(scene.cloud && scene.splatCount > 1000, `the 3D model carries its points (${scene.splatCount})`);
+    shot('24_server_3d');
+    app.stageView.splat.yaw += 1.6;
+    app.stageView.splat._applyCamera();
+    shot('25_server_3d_turned');
+
+    // Switching workspaces keeps each one's takes.
+    app.openWorkspace('create-image');
+    assert(app.graph.takes.length >= 1, 'Create Image kept its takes across switches');
+    app.connections.forget(serverUrl);
 }
-flush();
-sleep(80);
-flush();
-screenshot(`${outDir}/06_voice_stage.png`);
 
-// 7. Compute Fabric & Models Drawer
-app.computeDrawer.render(app.hub);
-app.computeDrawer.open();
-flush();
-sleep(80);
-flush();
-screenshot(`${outDir}/07_compute_drawer.png`);
-app.computeDrawer.close();
-
-// 8. Save Project (.overloom.json)
-const savedPath = app.saveProject();
-assert(savedPath && fs.existsSync(savedPath), 'Saved project file exists on disk');
-try { fs.unlinkSync(savedPath); } catch (_) {}
-
-console.log('ALL test_ui_visual CHECKS PASSED — 7 screenshots saved to ' + outDir);
+app.connections.servers = savedServers;
+app.connections._save();
+console.log(`[ok] UI tour screenshots in ${outDir}`);

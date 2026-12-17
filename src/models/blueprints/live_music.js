@@ -257,7 +257,7 @@ const YUE2_ENDLESS_BLUEPRINT = {
                     for (const [tag, p] of planned) if (e.chunk >= p.chunk && e.kind === 'chunkStart') planned.delete(tag);
                 }
                 if (e.kind === 'sampled' || e.kind === 'built' || e.kind === 'chunkStart' || e.kind === 'planned' ||
-                    e.kind === 'styleChange' || e.kind === 'committed' || e.kind === 'branch' || e.kind === 'error') {
+                    e.kind === 'styleChange' || e.kind === 'committed' || e.kind === 'discarded' || e.kind === 'branch' || e.kind === 'error') {
                     ctx.emitEvent({ kind: e.kind, chunk: e.chunk, branch: e.branch, tag: e.tag, sample: e.sample,
                         seconds: e.seconds, value: e.value, text: e.text || '' });
                     pushState(true);

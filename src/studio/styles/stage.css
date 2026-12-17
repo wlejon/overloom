@@ -184,6 +184,12 @@
 .live-volume input { width: 110px; }
 .live-status { margin-left: auto; font-size: 12px; color: var(--ink-muted); font-family: var(--mono); }
 .live-hint { font-size: 12px; color: var(--ink-muted); }
+.live-branches { display: flex; flex-direction: column; gap: 6px; }
+.live-branch-add { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.live-branch-style { flex: 1 1 auto; max-width: 460px; }
+.live-branch-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.live-branch { display: inline-flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elevated); font-size: 12px; }
+.live-branch-tag { font-weight: 600; color: var(--ink); }
 
 /* A flow's published view: its widgets, large, under the live deck (app_live.js). */
 .stage-panels { display: none; gap: 16px; flex-wrap: wrap; }

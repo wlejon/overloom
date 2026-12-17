@@ -141,6 +141,7 @@ class OverloomApp {
             onLiveStop: () => this.toggleLive(false),
             onLiveVolume: (v) => this.live.setVolume(v),
             onLiveKeep: (seconds) => this.keepClip(seconds),
+            onLiveAct: (action, args) => this.live.act(action, args),
         });
         this.live = new LiveController({
             hub: this.hub,

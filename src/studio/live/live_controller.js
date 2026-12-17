@@ -103,6 +103,16 @@ class LiveController {
 
     setVolume(v) { this.player.setVolume(v); }
 
+    /** Runs one of the live step's own actions (a branch, a commit) on its machine. */
+    act(action, args = {}) {
+        const s = this.session;
+        if (!s) return Promise.resolve(null);
+        return this.hub.sessionAct(s.machine, s.id, action, args).then((r) => r && r.result, (e) => {
+            this.host.toast(`${e.message || e}`);
+            return null;
+        });
+    }
+
     /**
      * The last `seconds` this graph's live step played (also after Stop, until it
      * starts again), as an audio output for a take; null when nothing was heard.

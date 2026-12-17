@@ -43,6 +43,14 @@ class LiveDeck {
                     <span class="live-status"></span>
                 </div>
                 <div class="live-hint">Change the style or a knob while it plays: the lane shows when it will be heard.</div>
+                <div class="live-branches">
+                    <div class="live-branch-add">
+                        <span class="muted">Try another way</span>
+                        <input type="text" class="live-branch-style" placeholder="a style for a branch: heavy metal, distorted guitar">
+                        <button class="btn btn-sm live-branch-go" title="Build this beside what plays; commit it to hear it">Branch</button>
+                    </div>
+                    <div class="live-branch-list"></div>
+                </div>
                 <div class="stage-panels"></div>
             </div>`;
         const q = (s) => this.root.querySelector(s);
@@ -57,6 +65,24 @@ class LiveDeck {
         this.meter = q('.live-meter-fill');
         this.statusEl = q('.live-status');
         this.panels = q('.stage-panels'); // the flow's published widgets (app_live.js)
+        // Branches: alternative continuations built beside the main line; Commit makes one it.
+        this.branchList = q('.live-branch-list');
+        this.branchInput = q('.live-branch-style');
+        this.branchBtn = q('.live-branch-go');
+        const branch = () => {
+            const s = this.branchInput.value.trim();
+            if (!s || !this.playing) return;
+            this._cb('onBranch', s);
+            this.branchInput.value = '';
+        };
+        this.branchBtn.addEventListener('click', branch);
+        this.branchInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); branch(); } });
+        this.branchList.addEventListener('click', (e) => {
+            const b = e.target.closest('[data-commit],[data-discard]');
+            if (!b) return;
+            if (b.dataset.commit) this._cb('onCommitBranch', Number(b.dataset.commit));
+            else this._cb('onDiscardBranch', Number(b.dataset.discard));
+        });
         this.playBtn.addEventListener('click', () => this._cb(this.playing ? 'onStop' : 'onPlay'));
         this.keepBtn = q('.live-keep');
         this.keepBtn.addEventListener('click', () => this._cb('onKeep', 30));
@@ -76,6 +102,8 @@ class LiveDeck {
         this.playBtn.textContent = this.playing ? 'Stop' : 'Play';
         this.playBtn.classList.toggle('btn-primary', !this.playing);
         this.dot.className = `live-dot ${status}`;
+        this.branchBtn.disabled = !this.playing;
+        if (!this.playing) { this.branchList.innerHTML = ''; this._branchKey = ''; }
         if (status === 'idle') { this.nowEl.textContent = 'Press Play to start the stream'; this.nextEl.textContent = ''; }
         if (status === 'starting') this.nowEl.textContent = detail || 'Starting…';
         if (status === 'error') { this.nowEl.textContent = 'It stopped'; this.nextEl.textContent = detail; }
@@ -94,7 +122,22 @@ class LiveDeck {
         for (const c of state.chunks || []) this.history.set(c.index, { tag: c.tag, how: c.how, change: c.change });
         if (this.status === 'starting') this.setStatus('playing');
         this._renderText();
+        this._renderBranches();
         this._drawLane();
+    }
+
+    _renderBranches() {
+        const list = (this.state && this.state.branches) || [];
+        const key = list.map((b) => `${b.id}:${b.rendered}:${b.committing ? 1 : 0}`).join(',');
+        if (key === this._branchKey) return;
+        this._branchKey = key;
+        this.branchList.innerHTML = list.map((b) => `
+            <div class="live-branch">
+                <span class="live-branch-tag">${escapeHtml(b.tag || `Branch ${b.id}`)}</span>
+                <span class="muted">${b.rendered} part${b.rendered === 1 ? '' : 's'} ready</span>
+                ${b.committing ? '<span class="badge">switching…</span>'
+                    : `<button class="btn btn-sm btn-primary" data-commit="${b.id}">Switch to it</button><button class="btn btn-sm btn-ghost" data-discard="${b.id}" title="Drop it">×</button>`}
+            </div>`).join('');
     }
 
     /** Called every tick: playhead (seconds), level (RMS), buffering. */

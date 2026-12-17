@@ -52,7 +52,7 @@ function formatNum(v, step) {
     return n.toFixed(decimals);
 }
 
-const WIDGETS = new Set(['pad', 'map', 'table', 'timeline']);
+const WIDGETS = new Set(['pad', 'map', 'table', 'timeline', 'action', 'status']);
 
 function buildControl(node, pDesc, opts, ctx) {
     const el = buildControlBody(node, pDesc, opts, ctx);
@@ -108,11 +108,18 @@ function buildControlBody(node, pDesc, opts, ctx) {
     if (pDesc.type === 'select') return selectControl(wrap, node, pDesc, label, hint, val, ctx);
 
     // A button: something the step does when asked (render the edit), not a value.
+    // Its words can be another setting's (a Button's name).
     if (pDesc.type === 'action') {
-        wrap.innerHTML = `<button class="control-action" type="button">${escapeHtml(label)}</button>${hintHtml(hint)}`;
+        const words = (pDesc.labelFrom && String(node.params[pDesc.labelFrom] || '').trim()) || label;
+        const key = pDesc.labelFrom && String(node.params.key || '').trim();
+        wrap.innerHTML = `<button class="control-action${opts.large ? ' large' : ''}" type="button">${escapeHtml(words)}${key ? `<kbd>${escapeHtml(key.toUpperCase())}</kbd>` : ''}</button>${opts.large ? '' : hintHtml(hint)}`;
         wrap.querySelector('button').addEventListener('click', () => ctx.action && ctx.action(node, pDesc.key));
         return wrap;
     }
+
+    // What a streaming step is doing (the songs on air and coming), kept current while it
+    // streams: wrap.follow(handle) is called each tick with the step's running handle.
+    if (pDesc.type === 'status') return statusControl(wrap, label, opts);
 
     if (pDesc.type === 'boolean') {
         wrap.innerHTML = `<label class="check-row"><input type="checkbox" ${val ? 'checked' : ''} /><span>${escapeHtml(label)}</span></label>${hintHtml(hint)}`;
@@ -242,6 +249,23 @@ function mapControl(wrap, node, pDesc, label, hint, val, ctx, opts = {}) {
             else map.setStatus('Wire landmarks (a Style Atlas) into the map');
         }, (e) => map.setStatus(`The landmarks failed: ${e.message || e}`));
     }
+    return wrap;
+}
+
+// A step's status while it streams: lines (each with what it is: on air, ready, being
+// made) and a note (starting, a problem). Shows how to start it until it does.
+function statusControl(wrap, label, opts = {}) {
+    wrap.classList.add('status-control');
+    wrap.innerHTML = `${opts.large ? '' : labelRow(label)}<div class="status-lines"><div class="status-note">Plays when the flow streams (Run).</div></div>`;
+    const host = wrap.querySelector('.status-lines');
+    let shown = '';
+    wrap.follow = (handle) => {
+        const s = handle && typeof handle.status === 'function' ? handle.status() : null;
+        if (!s) return;
+        const html = (s.lines || []).map((l) => `<div class="status-line ${escapeHtml(l.kind || '')}"><span class="status-what">${escapeHtml(l.what || '')}</span><span class="status-text">${escapeHtml(l.text)}</span></div>`).join('') +
+            (s.note ? `<div class="status-note">${escapeHtml(s.note)}</div>` : '');
+        if (html !== shown) { shown = html; host.innerHTML = html; }
+    };
     return wrap;
 }
 

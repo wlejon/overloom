@@ -61,8 +61,8 @@ Click the workspace name at the top left (or press `W`) to choose what to make. 
 - **Voice & Speech**: write a script, describe the voice, and play or export the speech (Qwen3-TTS).
 - **Directed Image**: give a short idea; a language model writes the full art direction and the image follows.
 - **Image to 3D**: describe an object; it is pictured, cut out of its backdrop and rebuilt as a 3D Gaussian splat you can orbit on the Stage and export as `.ply` (TripoSplat).
-- **Endless Music**: music that never ends and goes where you steer it (YuE2, with its VAE beside it). **Play** starts it; type another style and press **Steer** (or `Ctrl+Enter`, or pause typing) and the Stage shows which part will be in the new style and when it is heard; the **Feel** sliders (energy, mood, acoustic to electronic, how full the band is, warmth, groove) change it as it plays. **Vary** starts a different piece. **Wordless voice** adds a voice sung as an instrument, syllables and no words: ethereal, humming, rhythmic (scat), choir or hybrid, or auto to suit the style. It is heard from the next part. Under **Advanced**, **Lock to a score (ABC)** holds it to a score: its `Q:` is the tempo, and style changes bridge on its beat (a device too busy for a bridge makes the change plain). The deck shows **locked to the score** while it holds. **Try another way** builds a branch in another style beside what plays. Up to two can build at once, each listed with how many parts are ready. **Switch to it** makes one the music: seamlessly when nothing past its fork has played, else with a short crossfade at the next part. **×** drops one. **Keep 30 s** (`K`) keeps what you just heard as a stereo take, also after Stop, to play again or export as WAV. While it plays, the deck says what CLAP hears in the last ten seconds and, after a steer, where the asked style ranks, so you can watch the music arrive. A kept take's card says what CLAP hears it as among the Music Map's styles ("like lo-fi hip hop"); hover for the next nearest and where the style you asked for ranks.
-- **Song Radio**: whole songs one after another in a station's style (YuE2's song stream), crossfaded, with a wordless voice or words of your own. The next song is built while one plays, so **Skip** is instant once the deck says it is ready; **More like this** puts a new take of the playing song next; **Keep song** keeps the whole playing song (its own audio, without the crossfades) as a take once it is made. A change of station, voice, words or a knob is taken by the next song (the waiting ones are made again); energy is heard on the playing one within a second. In the Flow its **Tags** input takes a style as YuE2 hears it (Music Tags, or a pad's or map's blend) in place of the station text.
+- **Endless Music**: music that never ends and goes where you steer it (YuE2, with its VAE beside it), made of the parts below: the **Endless Music** step, **Speakers**, and a **Keep** button on the Stage with what is playing and what is coming. **Run** starts it. Type another style and it is taken once you pause typing; the **Feel** sliders (energy, mood, acoustic to electronic, how full the band is, warmth, groove) change it as it plays. **Vary** starts a different piece. **Wordless voice** adds a voice sung as an instrument, syllables and no words: ethereal, humming, rhythmic (scat), choir or hybrid, or auto to suit the style. It is heard from the next part. Under **Advanced**, **Lock to a score (ABC)** holds it to a score: its `Q:` is the tempo, and style changes bridge on its beat. **Keep** (`K`) keeps the last 30 s heard as a stereo take, to play again or export as WAV. A kept take's card says what CLAP hears it as among the Music Map's styles ("like lo-fi hip hop"); hover for the next nearest and where the style you asked for ranks.
+- **Song Radio**: whole songs one after another in a station's style (YuE2's song stream), crossfaded, with a wordless voice or words of your own, made of the **Songs** step, **Speakers**, and **Skip** (`S`), **More like this** (`M`) and **Keep** (`K`) buttons on the Stage beside the list of songs: on air, ready, being made. The next song is built while one plays, so Skip is instant once the list says it is ready. More like this puts a new take of the playing song next. Keep keeps the song on air whole (its own audio, without the crossfades) as a take, once it is made. A change of station, voice, words or a knob is taken by the next song (the waiting ones are made again); energy is heard on the playing one within a second.
 - **Music Pad**: four styles on the corners of a pad on the Stage. Drag the puck between them while the music plays and it moves there within a few seconds (each style is YuE2's own embedding of its words, blended by where the puck is). Rename a corner in the inspector to change what it plays. **Draw journey** (or Shift-drag on the pad) draws a path for the puck. **Travel** carries the puck along it over 1 to 30 minutes, once or looping, so the music moves from one blend to the next on its own. The path is kept with the flow.
 - **Image Dials**: a picture measured as you turn a model's dials. Make variations over any of its controls (Krea 2's literal ↔ stylized, crispness, gates, a named direction) and chart how stylized CLIP finds it, how sharp and how colourful.
 - **Voice Blend**: two voices from the voice map, a blend between them, the blend spoken, and how alike the speech is to each voice. Make variations over **A ↔ B** to chart the voice moving from one to the other (Qwen3-TTS 0.6B Base, for its speaker encoder).
@@ -71,9 +71,7 @@ Click the workspace name at the top left (or press `W`) to choose what to make. 
 
 ![Create Image](docs/screenshots/create-image.png)
 
-![Endless Music playing, with two branches built beside it](docs/screenshots/live.png)
-
-![Song Radio playing its second song, the next one ready, and what CLAP hears in it](docs/screenshots/songs.png)
+![A radio built from steps: Songs steered by a pad between two styles, the song list, and Skip, More like this and Keep buttons on the Stage](docs/screenshots/songs.png)
 
 ### Model controls
 
@@ -119,8 +117,7 @@ Some steps pass a **vector** rather than media: a point in a model's own space, 
 - The speech step's **Voice** input speaks with whatever voice is wired to it. For example, mixing two cloned voices halfway gives a speaker between them.
 - **Corner Pad** blends four vectors of one space by where its puck is: a quarter of each in the middle, all of one in its corner. A flow can publish it to the Stage, drawn large, like Music Pad does; it works for voices as well as music.
 - **Map** blends the landmarks near its spots; **Style Atlas** makes landmarks from a list of styles, placed on the two directions YuE2's embeddings of them differ most along. Published to the Stage, the map is drawn large with each landmark's share.
-- **Music Tags** turns words into YuE2's tag embedding; wired into the endless music step's **Tags** input, it steers the music in place of the style text. Unwire it and the music goes back to the text.
-- Wiring or unwiring a step that feeds a playing live step steers it, as an edit does.
+- **Music Tags** turns words into YuE2's tag embedding; wired into a music step's **Tags** input (Endless Music, Songs), it steers the music in place of the style text. Unwire it and the music goes back to the text.
 - **Mint Direction** turns two examples into the direction from one to the other (B − A). It keeps the raw length, makes it length 1, or makes it as long as the examples. Add it to another vector with **Weighted Sum** to move that one the same way. Given a name, it is kept on the machine that ran it, in `<models>/.vectors/<name>.json`, and **Saved Vector** brings it back in any flow.
 
 **Lists** let one step make many things, each kept on its own:
@@ -136,9 +133,12 @@ Some steps pass a **vector** rather than media: a point in a model's own space, 
 - **Microphone**; **Computer Audio**: what the computer plays, all of it, one app (the apps playing sound now are listed), or everything but one app; **Camera**; **Screen**: a display, sized for the flow; **App Window**: one app's window, even with others over it (chosen from the windows open now; it keeps its window by the app when the title changes).
 - **Recording**: a sound file played in real time, as if it were arriving live.
 - **Live Sound Effect** (gain, tone, echo), **Mix Sound** (two sounds as one, each brought to 48 kHz and kept in time) and **Speakers** for sound; **Live Look** (exposure, contrast, saturation, and edges, posterize, invert or heat), **Words on Picture** (words drawn over a picture, wrapped to two lines) and **Picture in Picture** (one picture over another, placed and sized) for pictures.
+- **Endless Music** and **Songs** (YuE2): music made on the machine with the model, a little ahead, and played live as stereo sound to Speakers or any step after it. Their settings and what is wired into them (a style, a pad's or map's blend) steer them as they play. Songs has **Skip** and **More like this** inputs for events, and gives out the song on air whole once it is made, and its name. Each has a status to put on the Stage: the songs on air, ready and being made, or what plays and what is coming.
+- **Events**: a **Button** to put on the Stage (or press with its key) and **Every** (a set number of seconds) make events. **Keep** keeps what is wired into it as a take on each event: a whole song as it is, or the last seconds of a live sound.
 - **Live Captions**: what is being said in live sound, as words, by a speech recognition model (Parakeet) on the GPU. It hears the last few seconds again every fraction of a second, clears in silence, and keeps its model loaded across restarts. Its words can go to the Stage or to Words on Picture.
 - A picture stays on the GPU from capture to the Stage.
 - A live step's settings apply on its next tick. Steps that are not live, wired into live ones, are made again when edited. Rewiring restarts the stream.
+- A Button, a status, a pad or a map can be put on the Stage (**Put on the Stage** beside it in the step's settings), where it shows large under what the Stage shows while the flow streams.
 - If a step fails (no camera, a locked screen), the stream stops and says why.
 
 **Video editing** is made of steps too:
@@ -169,8 +169,8 @@ A setting named like an input is that input's value while nothing is wired there
 
 | Key | Action |
 | --- | --- |
-| `Space` | Run (in a music workspace: Play or Stop) |
-| `K` | Keep the last 30 s of the music as a take |
+| `Space` | Run (a live flow: start or stop it) |
+| A Button's key | Press it, while the flow streams (the music workspaces: `S` Skip, `M` More like this, `K` Keep) |
 | `Esc` | Close the open panel, or cancel the run |
 | `V` | Run again with a new seed |
 | `W` | Choose a workspace |

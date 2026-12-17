@@ -134,7 +134,6 @@ const commands = {
         try {
             this._pushUndo();
             this.graph.addEdge({ fromNode, fromPort, toNode, toPort }, this.hub.blueprints);
-            this.live.edited(this.graph, this.graph.getNode(toNode));
             this._restartStreams();
             this._renderFlow();
             this._bindPromptDock();
@@ -146,9 +145,7 @@ const commands = {
 
     _unwireEdge(edgeId) {
         this._pushUndo();
-        const edge = this.graph.edges.get(edgeId);
         if (this.graph.removeEdge(edgeId)) {
-            if (edge) this.live.edited(this.graph, this.graph.getNode(edge.toNode));
             this._restartStreams();
             this._renderFlow();
             this._bindPromptDock();
@@ -354,8 +351,7 @@ const commands = {
             if (editing || mod || e.altKey) return;
             if (e.key === ' ') {
                 e.preventDefault();
-                if (this.live.liveNodeOf(this.graph)) this.toggleLive();
-                else if (!this.runs.running) this.runFlow({ recordTake: true });
+                if (this.isStreamFlow() || !this.runs.running) this.runFlow({ recordTake: true });
                 return;
             }
             if (k === '1') this.setLens('stage');
@@ -368,7 +364,6 @@ const commands = {
             else if (k === 'f' && this.stageView.stageMode === 'image') this.stageView.resetView();
             else if (k === 'f' && this.stageView.stageMode === 'scene3d') this.stageView.splat.frame();
             else if (k === 'p' && this.stageView.stageMode === 'audio') this.stageView.audioDeck.togglePlay();
-            else if (k === 'k' && this.live.liveNodeOf(this.graph)) this.keepClip(30);
             else if (k === '/') { e.preventDefault(); this.stageView.promptDock.focus(); }
         });
     },

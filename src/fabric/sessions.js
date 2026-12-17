@@ -1,8 +1,9 @@
-// Overloom Fabric — live sessions: a step that keeps running once started (an
-// endless music stream), where a run is a step that finishes.
+// Overloom Fabric — live sessions: the engine of a stream step that keeps running on
+// the machine with its model (YuE2 making music), beside the steps that share its
+// weights; the step's stream side in the page (fabric/streams.js, ctx.session) plays
+// what it makes and hands it the flow's edits.
 //
-// A session blueprint has kind 'session' and, in place of run(ctx), start(ctx)
-// returning a handle:
+// Such a blueprint has, besides open(ctx) for the page, start(ctx) returning a handle:
 //
 //   handle.update({ params, inputs })   the step's newest params and inputs;
 //                                       latest value wins, so edits made while
@@ -97,7 +98,14 @@ class SessionHost {
         const graph = graphJson instanceof FlowGraph ? graphJson : FlowGraph.fromJSON(graphJson);
         const node = graph.getNode(nodeId);
         if (!node) throw new Error(`There is no step '${nodeId}' in this flow.`);
-        const edges = graph.incomingEdges(nodeId).filter((e) => !e.loop);
+        // What other stream steps feed it (a button's presses, live sound) stays in the page,
+        // where the step's stream side reads it; the engine here gets the cached inputs.
+        const streamed = (id) => {
+            const n = graph.getNode(id);
+            const bp = n ? this.registry.get(n.blueprint) : null;
+            return Boolean(bp && bp.kind === 'stream');
+        };
+        const edges = graph.incomingEdges(nodeId).filter((e) => !e.loop && !streamed(e.fromNode));
         const inputs = {};
         if (edges.length) {
             const upstream = Array.from(new Set(edges.map((e) => e.fromNode)));
@@ -116,7 +124,7 @@ class SessionHost {
         if (this.sessions.has(sessionId)) await this.stop(sessionId);
         const { node, params, inputs } = await this._resolve(graph, nodeId, deviceMap);
         const bp = this.registry.get(node.blueprint);
-        if (!bp || bp.kind !== 'session' || typeof bp.start !== 'function') {
+        if (!bp || typeof bp.start !== 'function') {
             throw new Error(`'${node.title || node.blueprint}' is not a live step.`);
         }
         const s = { id: sessionId, nodeId, bpId: bp.id, handle: null, next: null, updating: false, ended: false };

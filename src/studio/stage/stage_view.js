@@ -3,7 +3,7 @@
 //           for fit / 1:1; mask brush, compare wipe and Sweep in the floating toolbar
 //   scene3d an orbitable Gaussian-splat model with the picture it came from as an inset
 //   audio   the audio deck (waveform, seek, play)
-//   live    the live deck: a live step playing (stage/live_deck.js)
+//   stream  a streaming flow, live (stage/stream_view.js), with the widgets put on the Stage
 // plus the empty state, live run progress, a persistent error card, the prompt dock and Takes.
 
 'use strict';
@@ -14,7 +14,6 @@ const { SplatViewer } = require('./splat_viewer.js');
 const { AudioDeck } = require('./audio_deck.js');
 const { ItemsPanel } = require('./items_panel.js');
 const { StreamView } = require('./stream_view.js');
-const { LiveDeck } = require('./live_deck.js');
 const { ImageTools } = require('./image_tools.js');
 const { TakesStrip } = require('./takes_strip.js');
 const { PromptDock } = require('./prompt_dock.js');
@@ -27,7 +26,7 @@ class StageView {
     constructor(rootEl, callbacks = {}) {
         this.root = rootEl;
         this.callbacks = callbacks;
-        this.stageMode = 'empty'; // 'empty' | 'image' | 'audio' | 'scene3d' | 'live'
+        this.stageMode = 'empty'; // 'empty' | 'image' | 'audio' | 'scene3d' | 'stream'
         this.imgW = 0;
         this.imgH = 0;
         this.zoom = 'fit';
@@ -59,7 +58,6 @@ class StageView {
                     </div>
 
                     <div class="audio-view" id="audio-view"></div>
-                    <div class="live-view" id="live-view"></div>
                     <div class="stream-view" id="stream-view"></div>
 
                     <div class="empty-state visible" id="empty-state">
@@ -108,19 +106,6 @@ class StageView {
         });
         this.streamEl = q('#stream-view');
         this.streamView = new StreamView(this.streamEl, { onStop: () => this._cb('onStreamStop') });
-        this.liveView = q('#live-view');
-        this.liveDeck = new LiveDeck(this.liveView, {
-            onPlay: () => this._cb('onLivePlay'),
-            onStop: () => this._cb('onLiveStop'),
-            onVolume: (v) => this._cb('onLiveVolume', v),
-            onKeep: (seconds) => this._cb('onLiveKeep', seconds),
-            onBranch: (style) => this._cb('onLiveAct', 'branch', { style }),
-            onCommitBranch: (id) => this._cb('onLiveAct', 'commit', { id }),
-            onDiscardBranch: (id) => this._cb('onLiveAct', 'discard', { id }),
-            onAct: (action, args) => this._cb('onLiveAct', action, args),
-            onKeepSong: () => this._cb('onLiveKeepSong'),
-        });
-        this.livePanels = this.liveDeck.panels;
         this.emptyEl = q('#empty-state');
         this.toolbar = q('#stage-toolbar');
         this.infoEl = q('#stage-info');
@@ -166,7 +151,6 @@ class StageView {
         this.imageView.classList.toggle('visible', mode === 'image');
         this.sceneView.classList.toggle('visible', mode === 'scene3d');
         this.audioView.classList.toggle('visible', mode === 'audio');
-        this.liveView.classList.toggle('visible', mode === 'live');
         this.streamEl.classList.toggle('visible', mode === 'stream');
         this.splat.setVisible(mode === 'scene3d');
         if (mode !== 'image') {
@@ -348,14 +332,7 @@ class StageView {
         this.setInfo(chips);
     }
 
-    // ── Live ─────────────────────────────────────────────────────────────────
-    /** The live deck for a live step (it keeps its own state while hidden). */
-    presentLive({ chips = [] } = {}) {
-        this._setMode('live');
-        this.liveDeck.show();
-        this.setInfo(chips);
-    }
-
+    // ── Streaming ────────────────────────────────────────────────────────────
     /** A streaming flow: its shown step, live (stage/stream_view.js). */
     presentStream(title, { chips = [] } = {}) {
         this._setMode('stream');

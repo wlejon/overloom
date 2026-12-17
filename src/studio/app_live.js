@@ -1,6 +1,6 @@
-// Overloom Studio — the app's live side (installed on OverloomApp like app_commands.js):
-// playing a workspace's live step, the flow's published view on the Stage (its
-// panels), and the Run button's Play/Stop for a live workspace.
+// Overloom Studio — the flow's published view on the Stage (graph.stage.panels), what
+// its widgets ask of the flow (what feeds a port, a pad's journeys), and sound a stream
+// keeps (event.keep) made a take (installed on OverloomApp like app_commands.js).
 
 'use strict';
 
@@ -8,40 +8,41 @@ const { buildControl } = require('./inspector/controls.js');
 const { JourneyRunner } = require('./live/journey.js');
 const { askedStyleOf } = require('../models/sounds_like.js');
 
+/** Stereo or mono sound as a take's output (a waveform's peaks, its length, what it was). */
+function audioOutput(left, right, sampleRate, script) {
+    const peaks = [];
+    const bins = 256, size = Math.max(1, Math.floor(left.length / bins));
+    for (let b = 0; b < bins; b++) {
+        let mx = 0;
+        for (let i = b * size, e = Math.min(left.length, i + size); i < e; i++) mx = Math.max(mx, Math.abs(left[i]), right ? Math.abs(right[i]) : 0);
+        peaks.push(Number(mx.toFixed(4)));
+    }
+    return {
+        kind: 'audio',
+        metrics: {},
+        where: '',
+        audio: { samples: left, right: right || null, sampleRate, peaks, durationSec: left.length / sampleRate, script, model: '' },
+        thumb: null,
+    };
+}
+
 const live = {
-    /** Start or stop this workspace's live step (on: true / false, or toggle). */
-    toggleLive(on = null) {
-        const playing = this.live.isPlaying(this.graph);
-        const want = on === null ? !playing : Boolean(on);
-        this.stageView.presentLive();
-        this._renderStagePanels();
-        if (want && !playing) return this.live.start(this.graph);
-        if (!want && playing) return this.live.stop();
-        return null;
-    },
-
     /**
-     * The last `seconds` the live step played, kept as a take (with the flow as it
-     * was), to play, compare and export like any other; the Stage stays live.
+     * A sound value kept as a take (event.keep: a whole song, or the last seconds heard),
+     * to play, compare and export like any other; the stream plays on.
      */
-    keepClip(seconds = 30) {
-        const output = this.live.clip(this.graph, seconds);
-        if (!output) { this.toast('Nothing has played yet to keep'); return null; }
-        const a = output.audio;
-        const name = a.script ? a.script.split(' · ')[0] : 'Live';
-        return this._keepAudio(output, `${name} · ${Math.round(a.durationSec)} s`, name === 'Live' ? '' : name);
-    },
-
-    /**
-     * The whole song playing on a song radio (its own audio, no crossfades) kept as
-     * a take; resolves the take, or null (a toast says why).
-     */
-    async keepSong() {
-        const output = await this.live.song();
-        if (!output) return null;
-        const a = output.audio;
-        const m = Math.floor(a.durationSec / 60), s = Math.round(a.durationSec % 60);
-        return this._keepAudio(output, `${a.script} · ${m}:${String(s).padStart(2, '0')}`, a.script.split(' · ')[0]);
+    keepValue(value, label) {
+        const p = value && value.payload;
+        if (!value || value.modality !== 'audio' || !p || !p.samples) {
+            this.toast('Keep holds sound: wire a sound into it.');
+            return null;
+        }
+        const chans = Array.isArray(p.channels) && p.channels.length ? p.channels : [p.samples];
+        const rate = p.sampleRate || 48000;
+        const name = String(label || p.tag || 'Kept').trim();
+        const secs = chans[0].length / rate;
+        const m = Math.floor(secs / 60), s = Math.round(secs % 60);
+        return this._keepAudio(audioOutput(chans[0], chans[1] || null, rate, name), `${name} · ${m}:${String(s).padStart(2, '0')}`, name.split(' · ')[0]);
     },
 
     // A live output kept as a take, and measured: what CLAP hears in it (the middle ten
@@ -133,7 +134,7 @@ const live = {
      * The flow's published view: the widgets it puts on the Stage
      * (graph.stage.panels: [{ nodeId, key, label }]), drawn large.
      */
-    _renderStagePanels(host = this.stageView.livePanels) {
+    _renderStagePanels(host = this.stageView.streamView.panels) {
         host.innerHTML = '';
         const ctx = this.inspector._ctx();
         for (const panel of this.graph.stage.panels || []) {
@@ -143,8 +144,11 @@ const live = {
             if (!pDesc) continue;
             const card = document.createElement('div');
             card.className = `stage-panel panel-${pDesc.type}`;
-            card.innerHTML = '<div class="stage-panel-title"></div>';
-            card.firstChild.textContent = panel.label || pDesc.label;
+            // A button says what it does; anything else is titled by its label.
+            if (pDesc.type !== 'action') {
+                card.innerHTML = '<div class="stage-panel-title"></div>';
+                card.firstChild.textContent = panel.label || pDesc.label;
+            }
             card.appendChild(buildControl(node, pDesc, { label: panel.label, large: true }, ctx));
             host.appendChild(card);
         }
@@ -157,12 +161,10 @@ const live = {
         return hit ? hit.nodeId : 'local';
     },
 
-    _renderRunButton(liveStatus = null) {
-        if (this.live.liveNodeOf(this.graph)) {
-            const playing = liveStatus ? (liveStatus === 'starting' || liveStatus === 'playing') : this.live.isPlaying(this.graph);
-            this.runBtn.textContent = playing ? 'Stop' : 'Play';
-            this.runBtn.classList.toggle('running', playing);
-            this.stageView.promptDock.setActionLabel(playing ? 'Steer' : 'Play');
+    _renderRunButton() {
+        if (this.isStreaming()) {
+            this.runBtn.textContent = 'Stop';
+            this.runBtn.classList.add('running');
             return;
         }
         this.stageView.promptDock.setActionLabel(null);

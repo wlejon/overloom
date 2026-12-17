@@ -323,6 +323,95 @@ async function streamChecks() {
         `a render ticks every frame time once, tells the steps at open, and finishes (${times.join()})`);
 }
 
+// Events (models/blueprints/events.js) and a model's stream played in the page
+// (music_stream.js): a Button's presses reach the engine as actions, Keep keeps a whole
+// song or the last seconds heard, and the music is handed out in real time from what the
+// engine made ahead, never ahead of it.
+async function eventChecks() {
+    const { StreamRunner } = require('../src/fabric/streams.js');
+    const { createDefaultRegistry } = require('../src/models/registry.js');
+    const reg = createDefaultRegistry();
+    const acts = [], kept = [];
+    let told = 0, updates = 0;
+    const link = {
+        chunks: [], state: null, events: [], ended: null,
+        update() { updates++; }, act(a) { acts.push(a); return Promise.resolve(null); },
+        playhead(s) { told = s; }, close() {},
+    };
+    const g = new FlowGraph({ name: 'radio' });
+    g.addNode({ id: 'songs', blueprint: 'music.yue2_songs', params: { model: 'YuE2-3B', style: 'jazz' } });
+    g.addNode({ id: 'skip', blueprint: 'event.button', params: { label: 'Skip' } });
+    g.addNode({ id: 'keepb', blueprint: 'event.button', params: { label: 'Keep' } });
+    g.addNode({ id: 'keep', blueprint: 'event.keep', params: { seconds: 1 } });
+    g.addEdge({ fromNode: 'skip', fromPort: 'event', toNode: 'songs', toPort: 'skip' });
+    g.addEdge({ fromNode: 'songs', fromPort: 'music', toNode: 'keep', toPort: 'what' });
+    g.addEdge({ fromNode: 'keepb', fromPort: 'event', toNode: 'keep', toPort: 'when' });
+    let failed = null;
+    const r = new StreamRunner({
+        registry: reg,
+        valueOf: async () => null,
+        onTick: () => {},
+        onError: (err, id) => { failed = `${id}: ${err.message}`; },
+        openSession: async () => link,
+        keep: (v, label) => kept.push({ v, label }),
+    });
+    assert(await r.start(g), 'radio streams');
+    const rate = 48000;
+    const tone = (n, v) => new Float32Array(n).fill(v);
+    // The engine has made 1.5 s; the page plays it in real time.
+    link.chunks.push({ sample0: 0, channels: [tone(72000, 0.5), tone(72000, -0.5)] });
+    link.state = { songs: [{ index: 0, tag: 'jazz #1', onAir: true, built: false, seconds: 180 }] };
+    const handed = [];
+    const step = (ms) => {
+        const before = r.latest.get('songs') && r.latest.get('songs').music;
+        r.tick(null);
+        const after = r.latest.get('songs') && r.latest.get('songs').music;
+        if (after && after !== before) handed.push(after.payload.channels[0].length);
+    };
+    // Ticks on a wall clock: fake it by moving startedAt (now is Date.now in the runner).
+    const realNow = Date.now;
+    let fake = realNow();
+    Date.now = () => fake;
+    try {
+        r.tick(); // first tick sets the clock
+        for (let i = 0; i < 10; i++) { fake += 100; step(); }
+        const total = handed.reduce((a, b) => a + b, 0);
+        assert(Math.abs(total - rate) <= 2, `a second of ticks hands out a second of music (${total})`);
+        const m = r.latest.get('songs').music.payload;
+        assert(m.channels.length === 2 && Math.abs(m.samples[0]) < 1e-6 && m.channels[0][0] === 0.5, 'stereo, with its mix as samples');
+        assert(told === total, `the engine is told the playhead (${told})`);
+        for (let i = 0; i < 10; i++) { fake += 100; step(); }
+        const total2 = handed.reduce((a, b) => a + b, 0);
+        assert(total2 === 72000, `never ahead of what the engine made (${total2})`);
+        // Skip: a press reaches the engine as its action, once.
+        r.handles.get('skip').press();
+        fake += 100; step();
+        fake += 100; step();
+        assert(acts.join() === 'skip', `a Skip press is the engine's skip, once (${acts.join()})`);
+        // Keep: the last second of what played, as a take.
+        r.handles.get('keepb').press();
+        fake += 100; step();
+        assert(kept.length === 1 && Math.abs(kept[0].v.payload.channels[0].length - rate) <= 2 && kept[0].label === 'jazz #1',
+            `Keep keeps the last second heard, named for the song (${kept.length && kept[0].v.payload.channels[0].length} ${kept.length && kept[0].label})`);
+        // An edit to the step's settings reaches the engine once it settles.
+        g.getNode('songs').params.energy = 0.5;
+        fake += 100; step();
+        fake += 300; step();
+        assert(updates === 1, `a settled edit is handed to the engine (${updates})`);
+        const st = r.handles.get('songs').status();
+        assert(st.lines.length === 1 && st.lines[0].kind === 'on' && /jazz #1 · 3:00/.test(st.lines[0].text), `its status shows the song on air (${JSON.stringify(st.lines)})`);
+        link.ended = 'out of memory';
+        fake += 100; step();
+        assert(!r.running && failed === 'songs: out of memory', `the engine ending stops the stream with its reason (${failed})`);
+    } finally {
+        Date.now = realNow;
+        await r.stop();
+    }
+    const { BUTTON_BLUEPRINT } = require('../src/models/blueprints/events.js');
+    const b = BUTTON_BLUEPRINT.open({ params: {} });
+    assert(b.tick().event.payload.count === 0 && b.tick() === null, 'a Button hands out its count once, then only when pressed');
+}
+
 // The edit (models/blueprints/video_edit.js, timeline_player.js): sources laid out, fades.
 function timelineChecks() {
     const { createList, createMediaValue } = require('../src/ir/types.js');
@@ -361,9 +450,14 @@ function songChecks() {
     const own = songSheet('humming', 'folk', 1, '[verse]\nmy own words');
     assert(own.name === 'lyrics' && own.sheet === '[verse]\nmy own words\n', 'words of your own take the voice\'s place');
     assert(vocaliseSheet('none', 'x', 1) === null, 'the endless sheet stays null for none');
-    assert(YUE2_SONGS_BLUEPRINT.kind === 'session' && YUE2_SONGS_BLUEPRINT.inputs.some((p) => p.name === 'tags' && p.space === 'yue2.tags'), 'song radio is live and takes tags');
+    assert(YUE2_SONGS_BLUEPRINT.kind === 'stream' && typeof YUE2_SONGS_BLUEPRINT.start === 'function' && typeof YUE2_SONGS_BLUEPRINT.open === 'function' &&
+        YUE2_SONGS_BLUEPRINT.inputs.some((p) => p.name === 'tags' && p.space === 'yue2.tags'), 'songs: a stream step with an engine, and takes tags');
+    assert(YUE2_SONGS_BLUEPRINT.inputs.some((p) => p.name === 'skip' && p.modality === 'event' && p.action === 'skip'), 'songs: Skip is an event input');
     const g = createStarterFlow('song-radio', 'YuE2-3B');
     assert(g.nodes.get('songs_1').blueprint === 'music.yue2_songs' && g.stage.primaryNodeId === 'songs_1', 'song-radio template');
+    const toSongs = g.incomingEdges('songs_1').map((e) => `${g.getNode(e.fromNode).blueprint}>${e.toPort}`).sort().join(' ');
+    assert(toSongs === 'event.button>more event.button>skip', `song-radio: Buttons wired to Skip and More (${toSongs})`);
+    assert(g.outgoingEdges('songs_1').some((e) => g.getNode(e.toNode).blueprint === 'live.speakers'), 'song-radio: the music goes to Speakers');
     // A song's tag names its style before "#n", as a pad's blend names it before its percentage.
     const askedOf = require('../src/models/sounds_like.js').askedStyleOf;
     assert(askedOf('jazz trio #3') === 'jazz trio' && askedOf('jazz trio 62% · ambient 38%') === 'jazz trio' && askedOf('lo-fi hip hop · humming #2') === 'lo-fi hip hop', 'asked style of a tag');
@@ -407,7 +501,9 @@ async function main() {
     songChecks();
     await listChecks();
     await streamChecks();
+    await eventChecks();
     timelineChecks();
+    console.log('[ok] events: Buttons reach a model stream as its actions, Keep keeps what played; the music is paced to the clock');
     console.log('[ok] streams: stream steps tick in order, only on new input, with cached values handed in; a failure stops them');
     console.log('[ok] lists: a step runs per item, each item its own memo and settings (retake one line, edit one, insert one)');
     console.log('[ok] song radio: sheets per voice and seed, words of your own, its step and template');

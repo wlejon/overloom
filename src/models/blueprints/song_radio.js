@@ -1,15 +1,21 @@
-// Overloom Blueprints — music.yue2_songs: a radio of whole songs (YuE2's song
-// stream, docs/music-api.js YuE2Stream), one after another in the station's
-// style, crossfaded. The next song is built while one plays, so Skip is
-// instant once it is ready; More like this puts a new take of the playing
+// Overloom Blueprints — music.yue2_songs: whole songs (YuE2's song stream,
+// docs/music-api.js YuE2Stream), one after another in the station's style,
+// crossfaded, as a stream step. The next song is built while one plays, so a Skip
+// event is instant once it is ready; a More event puts a new take of the playing
 // song's request next. A change of style, voice or words is taken by the songs
-// queued from then: the ones waiting are dropped and made again. Energy is
-// heard on the playing song within a second; the other knobs from the next.
+// queued from then: the ones waiting are dropped and made again. Energy is heard
+// on the playing song within a second; the other knobs from the next.
+//
+// start() is the engine, on the machine with the model (fabric/sessions.js); open()
+// plays it in the page (music_stream.js). Outputs: the music, live; the song on air,
+// whole once it is built (for Keep); its name.
 
 'use strict';
 
+const { createMediaValue } = require('../../ir/types.js');
 const { VOCALISE_STYLES, songSheet } = require('./vocalise.js');
 const { KNOBS, loadYue, TAGS_SPACE, tagEmbedsOf } = require('./live_music.js');
+const { openEngineStream } = require('./music_stream.js');
 
 // Wired tags (a pad's or map's blend) as the station in place of the style text:
 // the embeds, a label for the songs' tags, and a signature that spots a new blend.
@@ -67,23 +73,42 @@ function stateOf(st, voiceName) {
     };
 }
 
+// The song list for the step's status widget: on air, ready, being made.
+function songLines(state) {
+    if (!state) return { lines: [] };
+    const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
+    const lines = (state.songs || []).map((g) => ({
+        text: `${g.tag}${g.seconds ? ` · ${mmss(g.seconds)}` : ''}`,
+        kind: g.onAir ? 'on' : (g.built || g.ready ? 'ready' : 'making'),
+        what: g.onAir ? 'On air' : (g.built || g.ready ? 'Ready' : 'Being made'),
+    }));
+    return { lines };
+}
+
 const YUE2_SONGS_BLUEPRINT = {
     id: 'music.yue2_songs',
-    version: '1.0.0',
-    title: 'Song Radio (YuE2)',
+    version: '2.0.0',
+    title: 'Songs (YuE2)',
     category: 'Music',
-    kind: 'session',
+    kind: 'stream',
     modality: 'audio',
     modelFilter: 'music',
     estimatedVramBytes: 9 * 1024 * 1024 * 1024,
-    description: 'Whole songs one after another in a station\'s style: skip, or ask for more like the one playing.',
+    description: 'Whole songs one after another in a station\'s style, while the flow streams. Wire Buttons to Skip and More.',
     inputs: [
         { name: 'style', label: 'Style', modality: 'text', optional: true },
         { name: 'tags', label: 'Tags', modality: 'vector', space: TAGS_SPACE, optional: true },
+        { name: 'skip', label: 'Skip', modality: 'event', optional: true, action: 'skip' },
+        { name: 'more', label: 'More like this', modality: 'event', optional: true, action: 'more' },
     ],
-    outputs: [{ name: 'music', label: 'Music', modality: 'audio', stream: true }],
+    outputs: [
+        { name: 'music', label: 'Music', modality: 'audio', stream: true },
+        { name: 'song', label: 'Song on air', modality: 'audio', stream: true },
+        { name: 'now', label: 'Its name', modality: 'text', stream: true },
+    ],
     streams: [{ port: 'music', kind: 'audio', sampleRate: RATE, channels: 2 }],
     params: [
+        { key: 'songs', label: 'Songs', type: 'status' },
         { key: 'model', label: 'Music Model', type: 'model', modalityFilter: 'music', default: 'YuE2-3B' },
         { key: 'style', label: 'Station', type: 'textarea', default: STYLE_DEFAULT,
             hint: 'Genre, instruments and mood. Songs queued after a change take it; the one playing finishes.' },
@@ -96,6 +121,40 @@ const YUE2_SONGS_BLUEPRINT = {
         ...KNOBS.map((k) => ({ key: k.key, label: k.label, type: 'range', min: k.min, max: k.max, step: 0.05, default: 0, hint: k.hint })),
         { key: 'seed', label: 'Seed', type: 'number', min: 1, max: 1000000, step: 1, default: 1, hint: 'The first song\'s; each next song takes the next.' },
     ],
+
+    /** The page side: plays the songs, and hands out the one on air whole once it is built. */
+    open(ctx) {
+        let tag = '';
+        let arrived = null;  // the song on air, whole, not yet handed out
+        let asked = -1;      // the song asked for
+        return openEngineStream(ctx, YUE2_SONGS_BLUEPRINT, {
+            rate: RATE,
+            status: songLines,
+            name: () => tag,
+            outputs(state, link) {
+                const out = {};
+                const onAir = state && (state.songs || []).find((g) => g.onAir);
+                if (onAir && onAir.tag !== tag) {
+                    tag = onAir.tag;
+                    out.now = createMediaValue('text', { text: tag });
+                }
+                // The song on air, whole (its own audio, no crossfades), once it is built.
+                if (ctx.wired.has('song') && onAir && onAir.built && onAir.index !== asked) {
+                    asked = onAir.index;
+                    link.act('song', { song: onAir.index }).then((a) => {
+                        if (!a) return;
+                        const n = a.left.length;
+                        const mono = new Float32Array(n);
+                        for (let i = 0; i < n; i++) mono[i] = 0.5 * (a.left[i] + a.right[i]);
+                        arrived = createMediaValue('audio', { samples: mono, channels: [a.left, a.right], sampleRate: a.sampleRate, tag: a.tag },
+                            { sampleRate: a.sampleRate, channels: 2, durationSec: n / a.sampleRate });
+                    }, () => { asked = -1; });
+                }
+                if (arrived) { out.song = arrived; arrived = null; }
+                return out;
+            },
+        });
+    },
 
     async start(ctx) {
         const modelName = String(ctx.params.model || 'YuE2-3B');

@@ -5,7 +5,9 @@
 // handle:
 //
 //   handle.tick({ inputs, params, now, time, rendering }) -> outputs | null
-//       called once per frame of the page, in the flow's order. `time` is the stream's
+//       called once per frame of the page, in the flow's order. A step may return only
+//       the ports it has something new on; each port keeps its newest value, and `changed`
+//       says whether a port wired into it made something new this tick. `time` is the stream's
 //       clock in seconds from its start: the wall clock while live, and the frame's own
 //       time in a render (rendering: true), which runs frame by frame as fast as the
 //       steps go and never drops one. `inputs` are the newest
@@ -20,7 +22,13 @@
 //
 // ctx: { node, params, gpu: bro.kernel or null, modelPath(id): the folder of an installed
 // model on this machine, or null, render: { fps } when the run is a render, else null,
-// inputs: the cached steps' values on its wires as streaming starts }. A source (the microphone, what the
+// inputs: the cached steps' values on its wires as streaming starts,
+// session(): a Promise of the step's engine (its blueprint's start(), fabric/sessions.js)
+// running on the machine with its model: { onChunk, onState, onEvent, onEnded handlers,
+// update(), act(action, args), playhead(samples), close() },
+// keep(value, label): keeps a value (a song, the last seconds heard) as a take,
+// wired: the names of its outputs something is wired to }.
+// A source (the microphone, what the
 // machine plays, a camera, the screen) takes what arrived since the last tick. Audio
 // is { samples: Float32Array, sampleRate } a tick; a picture is an image value whose
 // payload holds an RGBA8 KernelBuffer (gpu) on the GPU, one u32 a pixel, so a frame
@@ -42,6 +50,8 @@ class StreamRunner {
      *   onTick(results, stats)   after each tick: Map nodeId -> { port: value } (this tick's or last)
      *   onError(err, nodeId)     a step failed; streaming has stopped
      *   modelPath(id)            optional: an installed model's folder on this machine
+     *   openSession(graph, node) optional: the step's engine on its model's machine
+     *   keep(value, label, node) optional: keep a value as a take
      * }
      */
     constructor(host) {
@@ -51,6 +61,7 @@ class StreamRunner {
         this.handles = new Map();
         this.latest = new Map(); // nodeId -> outputs (last made)
         this.fresh = new Set();  // nodeIds that made something this tick
+        this.freshPorts = new Set(); // `${nodeId}.${port}` made this tick
         this.cached = new Map(); // `${nodeId}.${port}` -> value from a cached step
         this.running = false;
         this.ticks = 0;
@@ -88,7 +99,13 @@ class StreamRunner {
                 const modelPath = (mid) => (this.host.modelPath ? this.host.modelPath(mid) : null);
                 const inputs = {};
                 for (const [k, v] of this.cached) if (k.startsWith(`${id}.`) && v) inputs[k.slice(id.length + 1)] = v;
-                this.handles.set(id, await bp.open({ node, params: node.params || {}, gpu, modelPath, render, inputs }));
+                const session = () => {
+                    if (!this.host.openSession) throw new Error(`${node.title || bp.title} needs the studio to run its model.`);
+                    return this.host.openSession(graph, node);
+                };
+                const keep = (value, label) => (this.host.keep ? this.host.keep(value, label, node) : null);
+                const wired = new Set(graph.outgoingEdges(id).map((e) => e.fromPort));
+                this.handles.set(id, await bp.open({ node, params: node.params || {}, gpu, modelPath, render, inputs, session, keep, wired }));
             } catch (err) {
                 await this.stop();
                 this.host.onError(err, id);
@@ -159,6 +176,7 @@ class StreamRunner {
         this.time = time;
         const graph = this.graph;
         this.fresh = new Set();
+        this.freshPorts = new Set();
         for (const id of this.order) {
             const node = graph.getNode(id);
             if (!node) continue;
@@ -168,7 +186,7 @@ class StreamRunner {
                 if (this.handles.has(e.fromNode)) {
                     const out = this.latest.get(e.fromNode);
                     if (out && out[e.fromPort] !== undefined) inputs[e.toPort] = out[e.fromPort];
-                    if (this.fresh.has(e.fromNode)) changed = true;
+                    if (this.freshPorts.has(`${e.fromNode}.${e.fromPort}`)) changed = true;
                 } else {
                     const v = this.cached.get(`${id}.${e.toPort}`);
                     if (v !== undefined && v !== null) inputs[e.toPort] = v;
@@ -183,8 +201,11 @@ class StreamRunner {
                 return;
             }
             if (out) {
-                this.latest.set(id, out);
+                // Each port keeps its newest value: a step that makes one port's value once
+                // (the song on air, whole) and another's every tick (its sound) hands out both.
+                this.latest.set(id, Object.assign({}, this.latest.get(id), out));
                 this.fresh.add(id);
+                for (const port of Object.keys(out)) this.freshPorts.add(`${id}.${port}`);
             }
         }
         this.ticks++;
@@ -194,7 +215,7 @@ class StreamRunner {
 
     stats() {
         const secs = Math.max(0.001, (Date.now() - this.startedAt) / 1000);
-        return { ticks: this.ticks, tickMs: this.tickMs, seconds: secs, time: this.time || 0, fresh: this.fresh };
+        return { ticks: this.ticks, tickMs: this.tickMs, seconds: secs, time: this.time || 0, fresh: this.fresh, freshPorts: this.freshPorts };
     }
 
     async stop() {

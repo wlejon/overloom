@@ -17,6 +17,9 @@ const MODALITIES = Object.freeze({
     data:      { id: 'data',      label: 'Data',      badge: 'DAT', color: '#64748b' },
     list:      { id: 'list',      label: 'List',      badge: 'LST', color: '#2dd4bf' },
     timeline:  { id: 'timeline',  label: 'Timeline',  badge: 'TL',  color: '#fb923c' },
+    // Something happened (a button pressed): payload { count }, the times so far, so a
+    // step that reads it once a tick misses none.
+    event:     { id: 'event',     label: 'Event',     badge: 'EVT', color: '#f97316' },
 });
 
 const MODALITY_LIST = Object.freeze(Object.keys(MODALITIES));

@@ -1,7 +1,8 @@
 // Overloom Blueprints — live sound: the microphone and what the machine plays (all of it,
 // or one app's) as streams, an effect that works on each chunk, and the speakers.
 // Stream steps (fabric/streams.js): they run in the page, once a frame, while the flow
-// streams. A tick's sound is { samples: Float32Array (mono), sampleRate } as an audio value.
+// streams. A tick's sound is { samples: Float32Array (mono), sampleRate } as an audio value;
+// stereo sound (music) carries channels: [left, right] too, and samples is their mix.
 
 'use strict';
 
@@ -173,7 +174,9 @@ const SPEAKERS_BLUEPRINT = {
                 player.tick();
                 const a = inputs.audio;
                 if (!changed || !a || !a.payload || !a.payload.samples) return null;
-                player.push({ channels: [a.payload.samples], sampleRate: a.payload.sampleRate || RATE, sample0 });
+                // Stereo when the sound has both sides (music), else its one channel.
+                const chans = Array.isArray(a.payload.channels) && a.payload.channels.length ? a.payload.channels : [a.payload.samples];
+                player.push({ channels: chans, sampleRate: a.payload.sampleRate || RATE, sample0 });
                 sample0 += a.payload.samples.length;
                 return { audio: a };
             },

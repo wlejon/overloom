@@ -44,8 +44,41 @@ const streams = {
                 const m = (this.hub.catalogs.get('local') || []).find((x) => x && x.installed && x.id === id);
                 return m && m.path ? m.path : null;
             },
+            openSession: (graph, node) => this._openSession(graph, node),
+            keep: (value, label) => this.keepValue(value, label),
         });
         return this.streamRunner;
+    },
+
+    /**
+     * A stream step's engine (fabric/sessions.js) on the machine with its model. What it
+     * sends collects on the link (chunks, the newest state, events, ended) for the step's
+     * next tick; update() hands it the flow as it is now.
+     */
+    async _openSession(graph, node) {
+        const machine = this._machineForModel(node.params && node.params.model);
+        const id = `s_${node.id}_${Date.now().toString(36)}`;
+        const link = {
+            chunks: [], state: null, events: [], ended: null,
+            update: () => this.hub.updateSession(machine, id, graph.toJSON()).catch((e) => link.events.push({ kind: 'error', text: e.message || String(e) })),
+            act: (action, args = {}) => this.hub.sessionAct(machine, id, action, args).then((r) => r && r.result),
+            playhead: (samples) => { this.hub.sessionPlayhead(machine, id, samples).catch(() => {}); },
+            close: () => { off(); return this.hub.stopSession(machine, id).catch(() => {}); },
+        };
+        const off = this.hub.onEvent((evt) => {
+            if (!evt || evt.sessionId !== id) return;
+            if (evt.type === 'session:stream') link.chunks.push(evt.chunk);
+            else if (evt.type === 'session:state') link.state = evt.state;
+            else if (evt.type === 'session:event') link.events.push(evt.event || {});
+            else if (evt.type === 'session:ended') link.ended = evt.error || '';
+        });
+        try {
+            await this.hub.startSession(machine, id, graph.toJSON(), node.id);
+        } catch (e) {
+            off();
+            throw e;
+        }
+        return link;
     },
 
     // Starting and stopping take turns (one at a time, in the order asked), so two edits
@@ -115,8 +148,13 @@ const streams = {
     },
 
     _onStreamTick(latest, stats) {
-        // A timeline on the Stage follows the clock (looping as the player loops).
-        for (const el of this.stageView.streamView.panels.querySelectorAll('.control-group')) {
+        // A timeline on the Stage follows the clock (looping as the player loops); a status
+        // (on the Stage or in the step's settings) follows its step.
+        const handles = this.streamRunner.handles;
+        const groups = [...this.stageView.streamView.panels.querySelectorAll('.control-group'),
+            ...document.querySelectorAll('#inspector .status-control')];
+        for (const el of groups) {
+            if (el.follow) el.follow(handles.get(String(el.dataset.param || '').split('.')[0]));
             const tl = el.timeline;
             if (!tl) continue;
             const d = tl.duration();
@@ -125,7 +163,10 @@ const streams = {
         const pid = this.graph.stage.primaryNodeId;
         const out = pid ? latest.get(pid) : null;
         const fresh = pid && stats.fresh.has(pid);
-        const value = out && fresh ? (out.image || out.audio || Object.values(out)[0]) : null;
+        // A picture first, else live sound, else words.
+        const vals = out && fresh ? Object.keys(out).filter((p) => stats.freshPorts.has(`${pid}.${p}`)).map((p) => out[p]).filter((v) => v && v.modality) : [];
+        const value = vals.find((v) => v.modality === 'image') || vals.find((v) => v.modality === 'audio' && v.payload && v.payload.live) ||
+            vals.find((v) => v.modality === 'text') || null;
         this.stageView.streamView.show(value, stats);
     },
 
@@ -138,12 +179,21 @@ const streams = {
         this.stageView.showError(node ? `${node.title} stopped` : 'Streaming stopped', err && err.message ? err.message : String(err), nodeId);
     },
 
-    /** An action setting's button (Render Video's Render). */
+    /**
+     * An action setting's button: Render Video's Render renders the flow; any other is the
+     * running step's own (a Button's press), which needs the flow streaming.
+     */
     nodeAction(node, key) {
         const bp = this.pageBlueprints().get(node.blueprint);
         const act = bp && bp.actions ? bp.actions[key] : null;
         if (act === 'render') return this.renderStreams(node.id);
-        return null;
+        if (!act) return null;
+        const h = this.streamRunner && this.streamRunner.running ? this.streamRunner.handles.get(node.id) : null;
+        if (!h || typeof h[act] !== 'function') {
+            this.toast(`${node.title || bp.title} works while the flow streams: press Run first.`);
+            return null;
+        }
+        return h[act]();
     },
 
     /**

@@ -17,7 +17,6 @@ const { CommandPalette } = require('./command_palette.js');
 const { Inspector } = require('./inspector/inspector.js');
 const { ConnectionManager } = require('./connections.js');
 const { RunController } = require('./run_controller.js');
-const { LiveController } = require('./live/live_controller.js');
 const { installLive } = require('./app_live.js');
 const { installItems } = require('./app_items.js');
 const { installStreams } = require('./app_streams.js');
@@ -139,23 +138,9 @@ class OverloomApp {
             onApplyMask: (grid) => this._applyPaintedMask(grid),
             onPromptEdit: (node, key, value) => this.editParam(node, key, value, { coalesce: true, fromDock: true }),
             onShowFlow: (nodeId) => { if (nodeId) this.selectedNodeId = nodeId; this.setLens('split'); },
-            onLivePlay: () => this.toggleLive(true),
-            onLiveStop: () => this.toggleLive(false),
-            onLiveVolume: (v) => this.live.setVolume(v),
-            onLiveKeep: (seconds) => this.keepClip(seconds),
-            onLiveKeepSong: () => this.keepSong(),
-            onLiveAct: (action, args) => this.live.act(action, args),
             onStreamStop: () => this.stopStreams(),
             onRetakeItem: (nodeId, key) => this.retakeItem(nodeId, key),
             onStepItemTake: (nodeId, key, dir) => this.stepItemTake(nodeId, key, dir),
-        });
-        this.live = new LiveController({
-            hub: this.hub,
-            deck: this.stageView.liveDeck,
-            machineFor: (node) => this._machineForModel(node.params && node.params.model),
-            onStatus: (status) => this._renderRunButton(status),
-            toast: (m) => this.toast(m),
-            showError: (title, msg, nodeId) => this.stageView.showError(title, msg, nodeId),
         });
         this.inspector = new Inspector(q('#inspector'), this);
         this.sweepModal = new SweepModal(q('#sweep-backdrop'), {
@@ -210,7 +195,7 @@ class OverloomApp {
         root.querySelectorAll('.lens-tab').forEach((btn) => btn.addEventListener('click', () => this.setLens(btn.dataset.lens)));
         q('#workspace-btn').addEventListener('click', () => this.openLauncher());
         this.runBtn.addEventListener('click', () => {
-            if (this.live.liveNodeOf(this.graph)) return this.toggleLive();
+            if (this.isStreamFlow()) return this.runFlow();
             return this.runs.running ? this.runs.cancel() : this.runFlow({ recordTake: true });
         });
         q('#btn-vary').addEventListener('click', () => this.vary());
@@ -474,13 +459,6 @@ class OverloomApp {
         const connecting = this.connections.summary().status === 'connecting';
         const actions = [];
         let sub;
-        // A live workspace with its models shows its deck, ready to play.
-        if (needs.missing.length === 0 && this.live.liveNodeOf(this.graph)) {
-            this.stageView.presentLive({ chips: needs.where });
-            this._renderStagePanels();
-            this._renderRunButton();
-            return;
-        }
         if (needs.missing.length === 0) {
             const where = needs.where.length ? ` It will run on <b>${escapeHtml(needs.where.join(', '))}</b>.` : '';
             sub = `${escapeHtml(ws.description)}${where}`;
@@ -519,10 +497,9 @@ class OverloomApp {
     editParam(node, key, value, { live = false, coalesce = false, fromDock = false } = {}) {
         this._pushUndo(coalesce ? `${node.id}.${key}` : null);
         node.params[key] = value;
-        this.live.edited(this.graph, node, value);
         this._streamEdited(node);
-        // Published widgets name what feeds them (a pad's corners): a renamed source renames them.
-        if (typeof value === 'string' && this.stageView.stageMode === 'live' && (this.graph.stage.panels || []).length) this._renderStagePanels();
+        // Published widgets name what feeds them (a pad's corners, a Button's name): a renamed source renames them.
+        if (typeof value === 'string' && this.isStreaming() && (this.graph.stage.panels || []).length) this._renderStreamPanels();
         if (!fromDock) this._bindPromptDock();
         if (key === 'model') this.inspector.subEl.textContent = this.workspaceStatusLine();
         if (live) this._scheduleLiveRefresh(node);
@@ -577,13 +554,6 @@ class OverloomApp {
             if (this.isRendering()) { this.cancelRender(); return null; }
             return this.toggleStreams();
         }
-        // A workspace whose Stage shows a live step plays it rather than running it;
-        // while it plays, Run (the prompt dock's Steer) hands it the edits at once.
-        if (this.live.liveNodeOf(this.graph)) {
-            if (quiet) return null;
-            if (this.live.isPlaying(this.graph)) { this.live.flush(); return null; }
-            return this.toggleLive(true);
-        }
         return this.runs.run(this.graph, { recordTake, takeLabel, bypassCache, quiet });
     }
 
@@ -595,8 +565,8 @@ class OverloomApp {
             if (node.params && typeof node.params.seed === 'number') node.params.seed = Math.floor(Math.random() * 999999);
         }
         this.inspector.render();
-        // A live step takes its seed when it starts: a new piece.
-        if (this.live.liveNodeOf(this.graph)) return this.live.start(this.graph);
+        // A stream takes its seeds when it starts: a new piece.
+        if (this.isStreamFlow()) return this._restartStreams();
         return this.runFlow({ recordTake: true });
     }
 

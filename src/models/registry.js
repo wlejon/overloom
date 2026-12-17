@@ -48,6 +48,7 @@ const {
 const { MINT_BLUEPRINT, SAVED_BLUEPRINT } = require('./blueprints/mint.js');
 const { YUE2_ENDLESS_BLUEPRINT, MUSIC_TAGS_BLUEPRINT } = require('./blueprints/live_music.js');
 const { YUE2_SONGS_BLUEPRINT } = require('./blueprints/song_radio.js');
+const { BUTTON_BLUEPRINT, EVERY_BLUEPRINT, KEEP_BLUEPRINT } = require('./blueprints/events.js');
 const { SCRIPT_BLUEPRINT, COLLECT_BLUEPRINT, PICK_BLUEPRINT, JOIN_AUDIO_BLUEPRINT } = require('./blueprints/lists.js');
 const { RECORDING_BLUEPRINT, MIC_BLUEPRINT, COMPUTER_AUDIO_BLUEPRINT, AUDIO_FX_LIVE_BLUEPRINT, SPEAKERS_BLUEPRINT } = require('./blueprints/live_audio.js');
 const { CAMERA_BLUEPRINT, SCREEN_BLUEPRINT, WINDOW_BLUEPRINT, LIVE_LOOK_BLUEPRINT } = require('./blueprints/live_video.js');
@@ -134,6 +135,9 @@ function createDefaultRegistry() {
        .register(MUSIC_ATLAS_BLUEPRINT)
        .register(YUE2_ENDLESS_BLUEPRINT)
        .register(YUE2_SONGS_BLUEPRINT)
+       .register(BUTTON_BLUEPRINT)
+       .register(EVERY_BLUEPRINT)
+       .register(KEEP_BLUEPRINT)
        .register(VOICE_MATCH_BLUEPRINT)
        .register(CLAP_BLUEPRINT)
        .register(VECTOR_COSINE_BLUEPRINT)
@@ -224,6 +228,29 @@ function createStarterFlow(template = 'create-image', preferredModel = null) {
         return g;
     }
 
+    // A music stream's listening parts: Speakers, and Buttons on the Stage (Keep the last
+    // 30 s, or the song on air; Skip and More for songs) with its status.
+    const listen = (g, music, { songs = false } = {}) => {
+        const at = (dx, dy) => ({ x: music.x + dx, y: music.y + dy });
+        const speakers = g.addNode(Object.assign({ id: 'speakers_1', blueprint: 'live.speakers', title: 'Speakers', params: { volume: 0.8 } }, at(300, 0)));
+        g.addEdge({ fromNode: music.id, fromPort: 'music', toNode: speakers.id, toPort: 'audio' });
+        const button = (id, label, key, dy) => g.addNode(Object.assign({ id, blueprint: 'event.button', title: label, params: { label, key } }, at(-280, dy)));
+        const keepBtn = button('keep_btn', 'Keep', 'k', 300);
+        const keep = g.addNode(Object.assign({ id: 'keep_1', blueprint: 'event.keep', title: 'Keep', params: { seconds: 30 } }, at(300, 220)));
+        g.addEdge({ fromNode: music.id, fromPort: songs ? 'song' : 'music', toNode: keep.id, toPort: 'what' });
+        g.addEdge({ fromNode: keepBtn.id, fromPort: 'event', toNode: keep.id, toPort: 'when' });
+        const panels = [{ nodeId: music.id, key: songs ? 'songs' : 'playing', label: songs ? 'Songs' : 'Playing' }];
+        if (songs) {
+            const skip = button('skip_btn', 'Skip', 's', 120);
+            const more = button('more_btn', 'More like this', 'm', 210);
+            g.addEdge({ fromNode: skip.id, fromPort: 'event', toNode: music.id, toPort: 'skip' });
+            g.addEdge({ fromNode: more.id, fromPort: 'event', toNode: music.id, toPort: 'more' });
+            panels.push({ nodeId: skip.id, key: 'press' }, { nodeId: more.id, key: 'press' });
+        }
+        panels.push({ nodeId: keepBtn.id, key: 'press' });
+        return panels;
+    };
+
     if (template === 'endless-music') {
         const g = new FlowGraph({ name: 'Endless Music (YuE2)' });
         const nMusic = g.addNode({
@@ -239,6 +266,7 @@ function createStarterFlow(template = 'create-image', preferredModel = null) {
             },
         });
         g.stage.primaryNodeId = nMusic.id;
+        g.stage.panels = listen(g, nMusic);
         g.promoted = [
             { nodeId: nMusic.id, key: 'style', label: 'Style', role: 'prompt' },
             { nodeId: nMusic.id, key: 'model', label: 'Music model' },
@@ -263,11 +291,12 @@ function createStarterFlow(template = 'create-image', preferredModel = null) {
         const nSongs = g.addNode({
             id: 'songs_1',
             blueprint: 'music.yue2_songs',
-            title: 'Song Radio',
-            x: 140, y: 120,
+            title: 'Songs',
+            x: 340, y: 120,
             params: { model: preferredModel || 'YuE2-3B', voice: 'none', seed: 1 },
         });
         g.stage.primaryNodeId = nSongs.id;
+        g.stage.panels = listen(g, nSongs, { songs: true });
         g.promoted = [
             { nodeId: nSongs.id, key: 'style', label: 'Station', role: 'prompt' },
             { nodeId: nSongs.id, key: 'model', label: 'Music model' },
@@ -297,7 +326,7 @@ function createStarterFlow(template = 'create-image', preferredModel = null) {
         g.addEdge({ fromNode: atlas.id, fromPort: 'landmarks', toNode: map.id, toPort: 'landmarks' });
         g.addEdge({ fromNode: map.id, fromPort: 'vector', toNode: music.id, toPort: 'tags' });
         g.stage.primaryNodeId = music.id;
-        g.stage.panels = [{ nodeId: map.id, key: 'spots', label: 'Drag a spot across the styles · click to add one · double-click to remove' }];
+        g.stage.panels = [{ nodeId: map.id, key: 'spots', label: 'Drag a spot across the styles · click to add one · double-click to remove' }, ...listen(g, music)];
         g.promoted = [
             { nodeId: music.id, key: 'model', label: 'Music model' },
             { nodeId: music.id, key: 'energy', label: 'Energy', group: 'feel' },
@@ -337,7 +366,7 @@ function createStarterFlow(template = 'create-image', preferredModel = null) {
         for (const [port] of corners) g.addEdge({ fromNode: `tags_${port}`, fromPort: 'tags', toNode: pad.id, toPort: port });
         g.addEdge({ fromNode: pad.id, fromPort: 'vector', toNode: music.id, toPort: 'tags' });
         g.stage.primaryNodeId = music.id;
-        g.stage.panels = [{ nodeId: pad.id, key: 'puck', label: 'Drag between the four styles' }];
+        g.stage.panels = [{ nodeId: pad.id, key: 'puck', label: 'Drag between the four styles' }, ...listen(g, music)];
         g.promoted = [
             { nodeId: music.id, key: 'model', label: 'Music model' },
             ...corners.map(([port], i) => ({ nodeId: `tags_${port}`, key: 'text', label: ['Top left', 'Top right', 'Bottom left', 'Bottom right'][i] })),

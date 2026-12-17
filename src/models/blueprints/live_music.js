@@ -1,7 +1,8 @@
-// Overloom Blueprints — live music: steps that keep playing once started
-// (fabric/sessions.js).
+// Overloom Blueprints — live music:
 //   music.yue2_endless   YuE2's endless stream, one piece of music made 10 s at a
-//                        time and steered while it plays (docs/music-endless-api.js)
+//                        time and steered while it plays (docs/music-endless-api.js);
+//                        a stream step whose engine (start) runs on the model's machine
+//                        (fabric/sessions.js) and whose open() plays it (music_stream.js)
 //   music.tags           a style as YuE2's own tag embedding (a yue2.tags vector),
 //                        to blend on a pad and wire into the stream's Tags input
 //
@@ -175,23 +176,38 @@ function stateOf(st, planned) {
     };
 }
 
+// What plays and the changes on their way, for the step's status widget.
+function endlessLines(state) {
+    if (!state) return { lines: [] };
+    const lines = [];
+    if (state.tag) lines.push({ text: state.tag, kind: 'on', what: 'Playing' });
+    for (const p of state.planned || []) {
+        lines.push({ text: p.tag, kind: 'making', what: p.seconds != null ? `In ${Math.max(0, Math.round(p.seconds))} s` : 'Coming' });
+    }
+    return { lines };
+}
+
 const YUE2_ENDLESS_BLUEPRINT = {
     id: 'music.yue2_endless',
-    version: '1.0.0',
+    version: '2.0.0',
     title: 'Endless Music (YuE2)',
     category: 'Music',
-    kind: 'session',
+    kind: 'stream',
     modality: 'audio',
     modelFilter: 'music',
     estimatedVramBytes: 9 * 1024 * 1024 * 1024,
-    description: 'An endless instrumental stream that goes where it is steered: change the style or a knob while it plays.',
+    description: 'One endless piece that goes where it is steered while the flow streams: change the style, the tags (a pad, a map) or a knob as it plays.',
     inputs: [
         { name: 'style', label: 'Style', modality: 'text', optional: true },
         { name: 'tags', label: 'Tags', modality: 'vector', space: TAGS_SPACE, optional: true },
     ],
-    outputs: [{ name: 'music', label: 'Music', modality: 'audio', stream: true }],
+    outputs: [
+        { name: 'music', label: 'Music', modality: 'audio', stream: true },
+        { name: 'now', label: 'What plays', modality: 'text', stream: true },
+    ],
     streams: [{ port: 'music', kind: 'audio', sampleRate: 48000, channels: 2 }],
     params: [
+        { key: 'playing', label: 'Playing', type: 'status' },
         { key: 'model', label: 'Music Model', type: 'model', modalityFilter: 'music', default: 'YuE2-3B' },
         { key: 'style', label: 'Style', type: 'textarea', default: STYLE_DEFAULT,
             hint: 'Genre, instruments and mood. A change is heard 6–16 s later, at the next chunk it can still change.' },
@@ -206,6 +222,23 @@ const YUE2_ENDLESS_BLUEPRINT = {
         { key: 'score', label: 'Score (ABC)', type: 'textarea', default: '',
             hint: 'An ABC score to lock to: its Q: is the tempo, and style changes bridge on its beat. Empty: free tempo.' },
     ],
+
+    /** The page side: plays it (music_stream.js), and names what plays. */
+    open(ctx) {
+        const { openEngineStream } = require('./music_stream.js');
+        const { createMediaValue } = require('../../ir/types.js');
+        let tag = '';
+        return openEngineStream(ctx, YUE2_ENDLESS_BLUEPRINT, {
+            rate: 48000,
+            status: endlessLines,
+            name: () => tag,
+            outputs(state) {
+                if (!state || !state.tag || state.tag === tag) return {};
+                tag = state.tag;
+                return { now: createMediaValue('text', { text: tag }) };
+            },
+        });
+    },
 
     async start(ctx) {
         const modelName = String(ctx.params.model || 'YuE2-3B');

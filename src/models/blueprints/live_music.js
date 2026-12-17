@@ -11,6 +11,8 @@
 
 'use strict';
 
+const { VOCALISE_STYLES, vocaliseSheet } = require('./vocalise.js');
+
 const STYLE_DEFAULT = 'lo-fi hip hop, mellow electric piano, soft drums, warm tape saturation';
 
 const KNOBS = [
@@ -197,6 +199,8 @@ const YUE2_ENDLESS_BLUEPRINT = {
         { key: 'pace', label: 'Pace', type: 'select', options: ['steady', 'quick'], default: 'steady',
             hint: 'Steady: 10 s parts. Quick: 5 s parts that turn mid-part, for a pad dragged as it plays. Taken when it starts.' },
         { key: 'seed', label: 'Seed', type: 'number', min: 1, max: 1000000, step: 1, default: 1, hint: 'Taken when it starts.' },
+        { key: 'voice', label: 'Voice', type: 'select', options: ['none', 'auto', ...VOCALISE_STYLES], default: 'none',
+            hint: 'A wordless voice sung as an instrument: syllables, no words. Auto picks one to suit the style.' },
         { key: 'score', label: 'Score (ABC)', type: 'textarea', default: '',
             hint: 'An ABC score to lock to: its Q: is the tempo, and style changes bridge on its beat. Empty: free tempo.' },
     ],
@@ -216,6 +220,13 @@ const YUE2_ENDLESS_BLUEPRINT = {
         let knobs = knobsOf(ctx.params);
         const scoreOf = (params) => String(params.score || '').trim() || null;
         let score = scoreOf(ctx.params);
+        // The wordless voice: its sheet is made again (a new hook) when the voice or the style changes.
+        const seed0 = Math.max(1, Math.floor(Number(ctx.params.seed) || 1));
+        let voiceSeed = seed0;
+        const voiceOf = (params, styleText) => vocaliseSheet(String(params.voice || 'none'), styleText, voiceSeed);
+        let voice = String(ctx.params.voice || 'none');
+        let vocal = voiceOf(ctx.params, style);
+        const tagWith = (tag) => (vocal ? `${tag} · ${vocal.name}` : tag);
         // Wired tags steer it in place of the style text; `sig` spots a new blend.
         const tagsOf = (inputs) => {
             const v = inputs && inputs.tags;
@@ -242,7 +253,8 @@ const YUE2_ENDLESS_BLUEPRINT = {
         st = yue.endless(Object.assign({}, PACES[pace], {
             vae,
             seed: Math.max(1, Math.floor(Number(ctx.params.seed) || 1)),
-            target: Object.assign(tags ? { tagEmbeds: tags.embeds, tag: tags.tag, knobs } : { style, tag: tagOf(style), knobs }, score ? { score } : {}),
+            target: Object.assign(tags ? { tagEmbeds: tags.embeds, tag: tagWith(tags.tag), knobs } : { style, tag: tagWith(tagOf(style)), knobs },
+                score ? { score } : {}, vocal ? { vocalise: vocal.sheet } : {}),
             keepSeconds: 120,
             // Handed out this far ahead of the playhead the studio reports: past a
             // worker hop, a 100 ms tick and any layout or GC on the page thread.
@@ -279,10 +291,20 @@ const YUE2_ENDLESS_BLUEPRINT = {
             update({ params, inputs }) {
                 const nextTags = tagsOf(inputs);
                 const nextStyle = styleOf(params, inputs);
+                const nextVoice = String(params.voice || 'none');
+                const voiceMoved = nextVoice !== voice || (nextVoice === 'auto' && nextStyle !== style);
+                if (voiceMoved) {
+                    voice = nextVoice;
+                    voiceSeed += 1;
+                    vocal = voiceOf(params, nextStyle);
+                }
+                const voicePart = voiceMoved ? { vocalise: vocal ? vocal.sheet : null } : {};
                 if (nextTags) {
-                    if (!tags || nextTags.sig !== tags.sig) st.setTarget({ tagEmbeds: nextTags.embeds, tag: nextTags.tag });
-                } else if (nextStyle !== style || tags) {
-                    st.setTarget({ style: nextStyle, tagEmbeds: null, tag: tagOf(nextStyle) });
+                    if (!tags || nextTags.sig !== tags.sig || voiceMoved) {
+                        st.setTarget(Object.assign({ tagEmbeds: nextTags.embeds, tag: tagWith(nextTags.tag) }, voicePart));
+                    }
+                } else if (nextStyle !== style || tags || voiceMoved) {
+                    st.setTarget(Object.assign({ style: nextStyle, tagEmbeds: null, tag: tagWith(tagOf(nextStyle)) }, voicePart));
                 }
                 tags = nextTags;
                 style = nextStyle;

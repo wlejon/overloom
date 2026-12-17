@@ -206,6 +206,7 @@ function createStarterFlow(template = 'create-image', preferredModel = null) {
         g.promoted = [
             { nodeId: nMusic.id, key: 'style', label: 'Style', role: 'prompt' },
             { nodeId: nMusic.id, key: 'model', label: 'Music model' },
+            { nodeId: nMusic.id, key: 'voice', label: 'Wordless voice' },
             { nodeId: nMusic.id, key: 'energy', label: 'Energy', group: 'feel' },
             { nodeId: nMusic.id, key: 'valence', label: 'Melancholic ↔ uplifting', group: 'feel' },
             { nodeId: nMusic.id, key: 'electronic', label: 'Acoustic ↔ electronic', group: 'feel' },

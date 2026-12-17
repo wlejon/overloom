@@ -1,0 +1,8 @@
+# Local caches, logs, and downloaded weights
+*.log
+.bro-cache/
+.overloom-cache/
+/models/
+/outputs/
+*.tmp
+.DS_Store

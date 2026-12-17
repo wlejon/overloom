@@ -1,0 +1,27 @@
+{
+  "id": "org.overloom.Studio",
+  "name": "Overloom",
+  "version": "0.1.0",
+  "description": "Hardware-routed multi-modal AI synthesis and creative studio on bro",
+  "categories": ["Graphics", "AudioVideo", "Development"],
+  "keywords": ["ai", "synthesis", "gpu", "media", "studio", "fabric"],
+  "singleInstance": false,
+  "permissions": ["files", "net"],
+  "fileTypes": [
+    {
+      "name": "Overloom Project",
+      "mimeTypes": ["application/json"],
+      "extensions": ["overloom.json"]
+    },
+    {
+      "name": "PNG Image with Provenance",
+      "mimeTypes": ["image/png"],
+      "extensions": ["png"]
+    }
+  ],
+  "width": 1440,
+  "height": 900,
+  "minWidth": 960,
+  "minHeight": 600,
+  "splash": false
+}

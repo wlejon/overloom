@@ -1,0 +1,130 @@
+// Overloom Verification — Remote Compute Server (bro-server protocol), Auth, Auto-Provisioning,
+// Private Asset Push, and Hybrid Local+Remote Flow Execution.
+// Run: bro-headless --grant declared /home/j/projects/overloom tests/test_remote_server.js
+
+'use strict';
+
+const fs = require('fs');
+const http = require('http');
+const path = require('path');
+const { sha256Hex } = require('../src/ir/hash.js');
+const { startOverloomServer } = require('../src/fabric/remote_server.js');
+const { FabricHub } = require('../src/fabric/transport.js');
+const { createStarterFlow } = require('../src/models/registry.js');
+
+async function main() {
+    const tmpRoot = fs.mkdtempSync('/tmp/overloom-remote-test-');
+    const mockPayload = new Uint8Array(64 * 1024);
+    for (let i = 0; i < mockPayload.length; i++) mockPayload[i] = (i * 37 + 13) & 0xff;
+    const expectedSha = await sha256Hex(mockPayload);
+
+    // 1. Local HTTP model mirror to test remote auto-provisioning + SHA-256 verification
+    const httpServer = http.createServer((req, res) => {
+        if (req.url === '/weights/mock.safetensors') {
+            res.writeHead(200, {
+                'Content-Type': 'application/octet-stream',
+                'Content-Length': String(mockPayload.byteLength),
+            });
+            res.end(Buffer.from(mockPayload));
+        } else {
+            res.writeHead(404);
+            res.end('not found');
+        }
+    });
+    await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+    const httpPort = httpServer.address().port;
+
+    // 2. Start Overloom headless compute server on ephemeral port with token auth
+    const srv = startOverloomServer({
+        host: '127.0.0.1',
+        port: 0,
+        token: 'overloom-secret-token',
+        label: 'Test Remote GPU',
+        installDir: path.join(tmpRoot, 'remote-models'),
+    });
+    await new Promise((resolve) => srv.wss.on('listening', resolve));
+    const wsPort = srv.address().port;
+    const wsUrl = `ws://127.0.0.1:${wsPort}`;
+
+    const hub = new FabricHub({ useWorker: false });
+    try {
+        await hub.init();
+
+        // 3. Reject invalid token
+        let authFailed = false;
+        try {
+            await hub.connectRemote(wsUrl, 'wrong-token');
+        } catch (_) {
+            authFailed = true;
+        }
+        assert(authFailed, 'invalid auth token must be rejected');
+        console.log('[ok] Remote server rejects invalid auth token');
+
+        // 4. Connect with valid token
+        const authRes = await hub.connectRemote(wsUrl, 'overloom-secret-token');
+        const remoteId = authRes.nodeId;
+        assert(remoteId && hub.router.listNodes().length === 2, 'hub sees both local and remote nodes');
+        console.log(`[ok] Connected remote node ${remoteId} at ${wsUrl}`);
+
+        // 5. Remote Model Auto-Provisioning (server pulls directly from HTTP mirror + verifies SHA-256)
+        let progressEvents = 0;
+        const unsub = hub.onEvent((evt) => {
+            if (evt.type === 'model:progress' && evt.nodeId === remoteId) progressEvents++;
+        });
+        const prov = await hub.provisionModel(remoteId, {
+            id: 'mock-provision-model',
+            files: [{
+                rel: 'model.safetensors',
+                url: `http://127.0.0.1:${httpPort}/weights/mock.safetensors`,
+                sha256: expectedSha,
+            }],
+        });
+        unsub();
+        assert(prov.provisioned && prov.provisioned.cached === false, 'remote provisioned model fresh');
+        assert(fs.existsSync(path.join(prov.provisioned.path, 'model.safetensors')), 'provisioned file exists on remote');
+        assert(progressEvents > 0, `expected progress events, got ${progressEvents}`);
+        console.log(`[ok] Remote auto-provisioning + SHA-256 verification (${progressEvents} progress events)`);
+
+        // 6. Private asset push (local -> remote peer)
+        const loraBytes = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+        const pushRes = await hub.remotes.get(remoteId).pushAsset('custom-lora', 'style_v1.safetensors', loraBytes);
+        assert(pushRes.bytes === 8 && fs.existsSync(pushRes.path), 'private asset pushed to remote store');
+        console.log('[ok] Private local asset pushed to remote peer');
+
+        // 7. Hybrid Local + Remote execution:
+        //    Pin Procedural Field + 3D Camera to REMOTE server, keep Composite + GPU Grade LOCAL!
+        const g = createStarterFlow('multimodal-studio');
+        g.setNodeParam('field_1', 'width', 256);
+        g.setNodeParam('field_1', 'height', 256);
+        g.setNodePlacement('field_1', { mode: 'pin', nodeId: remoteId, deviceIndex: 0 });
+        g.setNodePlacement('scene_1', { mode: 'pin', nodeId: remoteId, deviceIndex: 0 });
+        g.setNodePlacement('grade_1', { mode: 'pin', nodeId: 'local', deviceIndex: 0 });
+
+        const res = await hub.runFlow(g);
+        assert(!res.cancelled, 'hybrid run completed');
+        assert(res.routePlan.field_1.nodeId === remoteId, 'field_1 routed to remote');
+        assert(res.routePlan.scene_1.nodeId === remoteId, 'scene_1 routed to remote');
+        assert(res.routePlan.grade_1.nodeId === 'local', 'grade_1 kept local');
+        assert(res.results.grade_1 && res.results.grade_1.image.width === 256, 'hybrid output delivered cleanly');
+        assert(res.results.critic_1 && res.results.critic_1.report.payload.score > 0.3, 'hybrid critic evaluated');
+        console.log(`[ok] Hybrid Local+Remote execution passed (${res.metrics.totalElapsedMs}ms)`);
+    } finally {
+        hub.close();
+        await srv.close();
+        await new Promise((resolve) => httpServer.close(() => resolve()));
+        try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch (_) {}
+    }
+}
+
+let _done = false;
+let _err = null;
+main().then(() => {
+    console.log('ALL test_remote_server CHECKS PASSED');
+    _done = true;
+}).catch((err) => {
+    console.error('test_remote_server FAILED:', err && err.stack ? err.stack : err);
+    _err = err;
+    _done = true;
+});
+assert(waitUntil(() => _done, 60000), 'test_remote_server timed out');
+if (_err) assert(false, String(_err && _err.message ? _err.message : _err));

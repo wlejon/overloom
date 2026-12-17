@@ -1,0 +1,103 @@
+// Overloom IR — First-class multi-modal value types and port compatibility.
+// Zero DOM, zero GPU dependency. Runs identically in Main, Worker, and bro-server.
+
+'use strict';
+
+const MODALITIES = Object.freeze({
+    image:     { id: 'image',     label: 'Image',     badge: 'IMG', color: '#38bdf8' },
+    clip:      { id: 'clip',      label: 'Clip',      badge: 'VID', color: '#a78bfa' },
+    audio:     { id: 'audio',     label: 'Audio',     badge: 'AUD', color: '#34d399' },
+    scene3d:   { id: 'scene3d',   label: 'Scene 3D',  badge: '3D',  color: '#f59e0b' },
+    text:      { id: 'text',      label: 'Text',      badge: 'TXT', color: '#94a3b8' },
+    latent:    { id: 'latent',    label: 'Latent',    badge: 'LAT', color: '#fb7185' },
+    condition: { id: 'condition', label: 'Condition', badge: 'CND', color: '#f472b6' },
+    mask:      { id: 'mask',      label: 'Mask',      badge: 'MSK', color: '#e2e8f0' },
+    control:   { id: 'control',   label: 'Control',   badge: 'CTL', color: '#facc15' },
+    data:      { id: 'data',      label: 'Data',      badge: 'DAT', color: '#64748b' },
+});
+
+const MODALITY_LIST = Object.freeze(Object.keys(MODALITIES));
+
+function isModality(name) {
+    return typeof name === 'string' && Object.prototype.hasOwnProperty.call(MODALITIES, name);
+}
+
+function getModalityInfo(name) {
+    return MODALITIES[name] || MODALITIES.data;
+}
+
+/**
+ * Checks whether an output port can wire into an input port.
+ * Enforces modality compatibility and optional latent/condition space tags
+ * (e.g. space 'sd15' vs 'flux'; '*' or omitted matches any space).
+ */
+function canConnectPorts(outPort, inPort) {
+    if (!outPort || !inPort) return { ok: false, reason: 'Missing port descriptor' };
+
+    const outType = outPort.modality || 'data';
+    const inTypes = Array.isArray(inPort.accepts)
+        ? inPort.accepts
+        : [inPort.modality || 'data'];
+
+    const modalityMatch = inTypes.includes('*') || inTypes.includes(outType) ||
+        (outType === 'mask' && inTypes.includes('image')) ||
+        (outType === 'scene3d' && inTypes.includes('image') && inPort.acceptsDepthRender === true);
+
+    if (!modalityMatch) {
+        return {
+            ok: false,
+            reason: `Modality mismatch: ${outType} cannot connect to ${inTypes.join('|')}`,
+        };
+    }
+
+    const outSpace = outPort.space || '*';
+    const inSpace = inPort.space || '*';
+    if (outSpace !== '*' && inSpace !== '*' && outSpace !== inSpace) {
+        return {
+            ok: false,
+            reason: `Space mismatch: ${outType}:${outSpace} is incompatible with ${outType}:${inSpace}`,
+        };
+    }
+
+    return { ok: true, reason: '' };
+}
+
+/**
+ * Wraps a runtime output in a typed multi-modal envelope with metadata & provenance.
+ */
+function createMediaValue(modality, payload, meta = {}) {
+    if (!isModality(modality)) {
+        throw new TypeError(`Unknown Overloom modality: ${modality}`);
+    }
+    return {
+        __overloomValue: true,
+        modality,
+        space: meta.space || '*',
+        width: meta.width || 0,
+        height: meta.height || 0,
+        frames: meta.frames || 0,
+        fps: meta.fps || 0,
+        sampleRate: meta.sampleRate || 0,
+        channels: meta.channels || 0,
+        durationSec: meta.durationSec || 0,
+        colorSpace: meta.colorSpace || (modality === 'image' || modality === 'clip' ? 'srgb' : ''),
+        format: meta.format || '',
+        contentHash: meta.contentHash || '',
+        provenance: meta.provenance || null,
+        payload,
+    };
+}
+
+function isMediaValue(v) {
+    return Boolean(v && typeof v === 'object' && v.__overloomValue === true);
+}
+
+module.exports = {
+    MODALITIES,
+    MODALITY_LIST,
+    isModality,
+    getModalityInfo,
+    canConnectPorts,
+    createMediaValue,
+    isMediaValue,
+};

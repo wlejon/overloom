@@ -75,6 +75,8 @@ class SweepModal {
     /** Opens the modal over `graph`: what can be varied is its seeds and numbers. */
     open(graph = null) {
         if (graph) {
+            // Another workspace starts from its own pick; the same one keeps what was set.
+            if (graph !== this.graph) this.targetSel.innerHTML = '';
             this.graph = graph;
             this._fillTargets(graph);
             this._readControls(graph);
@@ -176,12 +178,14 @@ class SweepModal {
         const prev = this.targetSel.value;
         this._targets = this.targets(graph);
         this.targetSel.innerHTML = this._targets.map((t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.label)}</option>`).join('');
-        if (this._targets.some((t) => t.id === prev)) this.targetSel.value = prev;
-        else {
-            // A workspace with a control of its own to vary opens on it (Voice Blend's A <-> B).
-            const own = this._targets.find((t) => t.own);
-            if (own) this.targetSel.value = own.id;
+        if (this._targets.some((t) => t.id === prev)) {
+            // Refilled as a model's controls arrive: what was picked, and its range, stay.
+            this.targetSel.value = prev;
+            return;
         }
+        // A workspace with a control of its own to vary opens on it (Voice Blend's A <-> B).
+        const own = this._targets.find((t) => t.own);
+        if (own) this.targetSel.value = own.id;
         this._targetChanged();
     }
 

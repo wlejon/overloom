@@ -80,6 +80,12 @@ class ModelControlsView {
             this.body.innerHTML = '<div class="control-hint">Pick a model first.</div>';
             return;
         }
+        // Already read: filled now, so a re-render does not flash "Reading…".
+        const known = this.ctx.peekControls ? this.ctx.peekControls(model) : undefined;
+        if (known) {
+            this._fill(known);
+            return;
+        }
         this.ctx.describeControls(model).then((res) => this._fill(res), (e) => {
             this.body.innerHTML = `<div class="control-hint">Its controls could not be read: ${escapeHtml(e.message || String(e))}</div>`;
         });

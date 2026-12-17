@@ -262,9 +262,19 @@ class OverloomApp {
         if (!this._controlPacks.has(key)) {
             const p = this.hub.describeControls(where.nodeId, modelId);
             this._controlPacks.set(key, p);
-            p.then((res) => { if (!res || !res.pack) this._controlPacks.delete(key); }, () => this._controlPacks.delete(key));
+            p.then((res) => {
+                if (!res || !res.pack) this._controlPacks.delete(key);
+                else p.settled = res;
+            }, () => this._controlPacks.delete(key));
         }
         return this._controlPacks.get(key);
+    }
+
+    /** The control pack describeModelControls already has for `modelId`, or undefined (no waiting). */
+    peekModelControls(modelId) {
+        const where = this.collectInstalledModels(null).find((m) => m.id === modelId);
+        const p = where && this._controlPacks && this._controlPacks.get(`${where.nodeId}|${modelId}`);
+        return p ? p.settled : undefined;
     }
 
     _pickBestModel(modality) {

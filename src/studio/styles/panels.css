@@ -148,7 +148,8 @@
 }
 .launcher-name { font-size: 14px; font-weight: 600; }
 .launcher-desc { font-size: 12px; color: var(--ink-dim); line-height: 1.45; flex: 1 1 auto; }
-.launcher-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.launcher-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+.launcher-foot .badge { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .launcher-session { font-size: 11px; color: var(--ink-muted); }
 
 /* ── Sweep ───────────────────────────────────────────────────────────────── */

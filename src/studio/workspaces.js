@@ -40,14 +40,14 @@ const WORKSPACES = [
         title: 'Voice Blend',
         icon: '⇄',
         description: 'Two voices and a blend between them, spoken and measured: make variations over the blend to chart how alike each is to A and to B.',
-        needs: [{ model: '0.6B-Base', label: 'Qwen3-TTS 0.6B Base (it has the speaker encoder)' }],
+        needs: [{ model: '0.6B-Base', label: 'Qwen3-TTS 0.6B Base' }],
     },
     {
         id: 'voice-direction',
         title: 'Voice Direction',
         icon: '➚',
         description: 'Mint a change from two examples (calm to cheerful), carry it to another speaker, and chart how it sounds and whether the speaker stays as you turn it up.',
-        needs: [{ model: '0.6B-Base', label: 'Qwen3-TTS 0.6B Base (it has the speaker encoder)' }],
+        needs: [{ model: '0.6B-Base', label: 'Qwen3-TTS 0.6B Base' }],
     },
     {
         id: 'endless-music',
@@ -137,7 +137,7 @@ class WorkspaceLauncher {
             card.className = 'launcher-card' + (ws.id === ctx.currentId ? ' current' : '') + (r.ready ? '' : ' unavailable');
             const status = r.ready
                 ? `<span class="badge ok">Ready${r.where.length ? ` · ${escapeHtml(r.where.join(', '))}` : ''}</span>`
-                : `<span class="badge warn">Needs ${escapeHtml(r.missing.join(' and '))}</span>`;
+                : `<span class="badge warn" title="Needs ${escapeHtml(r.missing.join(' and '))}">Needs ${escapeHtml(r.missing.join(' and '))}</span>`;
             card.innerHTML = `
                 <div class="launcher-icon">${ws.icon}</div>
                 <div class="launcher-name">${escapeHtml(ws.title)}</div>

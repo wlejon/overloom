@@ -38,6 +38,7 @@ class Inspector {
             installedModels: (mod) => this.app.collectInstalledModels(mod),
             addModel: (opts) => this.app.openAddModel(opts),
             describeControls: (model) => this.app.describeModelControls(model),
+            peekControls: (model) => this.app.peekModelControls(model),
             rerender: () => this.render(),
             upstreamLabel: (node, port) => this.app.upstreamLabel(node, port),
             nodeOutput: (node, port) => this.app.upstreamValue(node, port),

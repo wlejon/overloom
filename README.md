@@ -70,6 +70,8 @@ Click the workspace name at the top left (or press `W`) to choose what to make. 
 
 ![Create Image](docs/screenshots/create-image.png)
 
+![Endless Music playing, with two branches built beside it](docs/screenshots/live.png)
+
 ### Model controls
 
 Some models can be steered by more than their prompt. Under **Model controls** (or **Voice controls**) the inspector shows what the selected model offers, read from its control pack the first time the model is picked:
@@ -88,6 +90,8 @@ A control set away from its neutral value is kept with the take; **Reset** puts 
 - **Look** settings (exposure, contrast, saturation, vignette) change the shown image at once on the GPU, also for images made on a server, without running again.
 - Every run is kept as a take in the strip under the Stage. Picking one shows its result and puts its settings back without running anything; **Vary** (`V`) runs again with a new seed.
 - **Variations** (in the command palette) runs the flow 4 to 12 times, over seeds or over any number in the flow from one value to another. That includes each of a model's controls: its dials and named directions, read from its control pack. It shows each result side by side, as a picture or as audio to play. Every measure in the flow is charted against the value, and the best by the first meter is marked. **Use this one** puts that version on the Stage as a take.
+
+![Variations over Voice Blend's A ↔ B, charting how alike the speech is to each voice](docs/screenshots/variations.png)
 
 ![Voice & Speech](docs/screenshots/voice.png)
 

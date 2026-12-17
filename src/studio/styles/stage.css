@@ -193,6 +193,9 @@
 .stage-panel .control-group { margin: 0; }
 .pad-widget { display: block; width: 100%; aspect-ratio: 1 / 1; border-radius: var(--radius-sm); cursor: crosshair; }
 .pad-widget.large { max-width: 380px; }
+.map-widget { display: block; width: 100%; aspect-ratio: 1 / 1; border-radius: var(--radius-sm); border: 1px solid var(--border); cursor: crosshair; }
+.stage-panel.panel-map { flex-basis: 560px; }
+.map-widget.large { max-width: 560px; }
 .audio-deck {
     width: min(1100px, 100%);
     display: flex;

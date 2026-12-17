@@ -6,6 +6,7 @@
 //   vector.mix           a point between two vectors
 //   vector.sum           a weighted sum: add a direction, subtract one, scale
 //   vector.pad           four corners and a puck: their bilinear blend (a Stage widget)
+//   vector.map           landmarks on a plane and spots among them: the nearby landmarks' blend (a Stage widget)
 //
 // A vector's space says what its numbers mean (ir/types.js createVector); the
 // ops keep their inputs' space and refuse to mix two different ones.
@@ -196,6 +197,67 @@ const PAD_BLUEPRINT = {
     },
 };
 
+// The map: landmarks placed on a plane, and spots put down on it. Each spot
+// takes the landmarks near it (a Gaussian of distance, mapReach wide: half the
+// usual gap between neighbours, so a spot on a landmark is mostly that one);
+// the spots count alike. What it shows is what it computes (mapWeights).
+
+/** How far a spot reaches among landmarks `xy`: half their median nearest-neighbour gap. */
+function mapReach(xy) {
+    if (xy.length < 2) return 0.09;
+    const gaps = xy.map(([x, y], i) => Math.min(...xy.filter((_, j) => j !== i).map(([u, v]) => Math.hypot(u - x, v - y)))).sort((a, b) => a - b);
+    return Math.max(0.015, Math.min(0.09, 0.5 * gaps[gaps.length >> 1]));
+}
+
+/** Each landmark's share at `spots` ([{x, y}], 0..1, y down) over landmark positions `xy`. */
+function mapWeights(xy, spots, reach = mapReach(xy)) {
+    const w = new Array(xy.length).fill(0);
+    const list = (spots || []).filter((s) => s && Number.isFinite(s.x) && Number.isFinite(s.y));
+    if (!list.length) return w;
+    for (const s of list) {
+        const k = xy.map(([x, y]) => Math.exp(-((x - s.x) ** 2 + (y - s.y) ** 2) / (2 * reach * reach)));
+        let total = k.reduce((a, b) => a + b, 0);
+        if (total < 1e-12) {
+            // Far from every landmark: the nearest one alone.
+            let best = 0;
+            xy.forEach(([x, y], i) => { if ((x - s.x) ** 2 + (y - s.y) ** 2 < (xy[best][0] - s.x) ** 2 + (xy[best][1] - s.y) ** 2) best = i; });
+            k.fill(0); k[best] = 1; total = 1;
+        }
+        for (let i = 0; i < w.length; i++) w[i] += k[i] / total / list.length;
+    }
+    return w;
+}
+
+const MAP_BLUEPRINT = {
+    id: 'vector.map',
+    version: '1.0.0',
+    title: 'Map',
+    category: 'Vectors',
+    kind: 'deterministic',
+    preferLocal: true,
+    modality: 'vector',
+    description: 'Landmarks on a plane (a Style Atlas) and spots you put down among them: the blend of the landmarks near the spots.',
+    inputs: [{ name: 'landmarks', label: 'Landmarks', modality: 'data' }],
+    outputs: [{ name: 'vector', label: 'Blend', modality: 'vector' }],
+    params: [{ key: 'spots', label: 'Spots', type: 'map', input: 'landmarks', default: [{ x: 0.5, y: 0.5 }], max: 4 }],
+    async run(ctx) {
+        const lm = ctx.inputs.landmarks && ctx.inputs.landmarks.payload;
+        if (!lm || lm.kind !== 'landmarks' || !Array.isArray(lm.xy)) throw new Error('Wire landmarks (a Style Atlas) into the map.');
+        const w = mapWeights(lm.xy, ctx.params.spots);
+        const used = w.map((v, i) => i).filter((i) => w[i] > 1e-4);
+        if (!used.length) throw new Error('Put a spot on the map.');
+        const dim = lm.vectors[used[0]].length;
+        const out = new Float32Array(dim);
+        for (const i of used) { const v = lm.vectors[i]; for (let j = 0; j < dim; j++) out[j] += w[i] * v[j]; }
+        const rowNorms = Array.isArray(lm.rowNorms)
+            ? lm.rowNorms[used[0]].map((_, r) => used.reduce((s, i) => s + w[i] * lm.rowNorms[i][r], 0) / used.reduce((s, i) => s + w[i], 0))
+            : null;
+        const label = used.filter((i) => w[i] >= 0.05).sort((a, b) => w[b] - w[a]).slice(0, 3)
+            .map((i) => `${lm.names[i]} ${Math.round(w[i] * 100)}%`).join(' · ');
+        return { vector: createVector(lm.space || '*', out, { label, rowNorms }) };
+    },
+};
+
 const SUM_BLUEPRINT = {
     id: 'vector.sum',
     version: '1.0.0',
@@ -235,4 +297,7 @@ module.exports = {
     SUM_BLUEPRINT,
     PAD_BLUEPRINT,
     padWeights,
+    MAP_BLUEPRINT,
+    mapWeights,
+    mapReach,
 };

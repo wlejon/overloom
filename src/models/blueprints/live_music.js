@@ -314,4 +314,4 @@ const YUE2_ENDLESS_BLUEPRINT = {
     },
 };
 
-module.exports = { YUE2_ENDLESS_BLUEPRINT, MUSIC_TAGS_BLUEPRINT, KNOBS, TAGS_SPACE, tagEmbedsOf };
+module.exports = { YUE2_ENDLESS_BLUEPRINT, MUSIC_TAGS_BLUEPRINT, KNOBS, TAGS_SPACE, tagEmbedsOf, loadYue };

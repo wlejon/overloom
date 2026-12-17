@@ -40,6 +40,7 @@ class Inspector {
             describeControls: (model) => this.app.describeModelControls(model),
             rerender: () => this.render(),
             upstreamLabel: (node, port) => this.app.upstreamLabel(node, port),
+            nodeOutput: (node, port) => this.app.upstreamValue(node, port),
             foldState: this.foldState,
         };
     }

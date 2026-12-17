@@ -19,7 +19,7 @@ const { renderKrea2, controlBudget, spliceAdjective, SUPPORTED: KREA_SUPPORTED }
 const { armQwenImage } = require('../src/models/families/qwen_image.js');
 const { qwenTtsOptions } = require('../src/models/families/qwen_tts.js');
 const { createDefaultRegistry } = require('../src/models/registry.js');
-const { createVector, canConnectPorts } = require('../src/ir/types.js');
+const { createVector, createMediaValue, canConnectPorts } = require('../src/ir/types.js');
 const { encodeWav16 } = require('../src/ir/adapters/wav_export.js');
 
 function eq(a, b, what) {
@@ -373,6 +373,29 @@ async function vectorNodes(store, root) {
     let padRefused = '';
     try { await run('vector.pad', { puck: { x: 0.5, y: 0.5 } }, { a: ca, b: mean }); } catch (e) { padRefused = e.message; }
     assert(/yue2.tags.*qwen-tts.xvector/.test(padRefused), `the pad refuses two spaces: ${padRefused}`);
+    // The map: a spot on a landmark is mostly that landmark; the blend carries its norms.
+    const { mapWeights, mapReach } = require('../src/models/blueprints/vectors.js');
+    const { pcaCoords, fitPlane } = require('../src/models/blueprints/music_atlas.js');
+    const xy = [[0.1, 0.1], [0.2, 0.1], [0.9, 0.9], [0.5, 0.5]];
+    const onFirst = mapWeights(xy, [{ x: 0.1, y: 0.1 }]);
+    assert(onFirst[0] > 0.6 && onFirst[2] < 1e-6, `a spot on a landmark is mostly it (${onFirst.map((v) => v.toFixed(2))})`);
+    const twoSpots = mapWeights(xy, [{ x: 0.1, y: 0.1 }, { x: 0.9, y: 0.9 }]);
+    assert(Math.abs(twoSpots.reduce((a, b) => a + b, 0) - 1) < 1e-9 && twoSpots[2] > 0.45, 'two spots count alike');
+    assert(mapReach(xy) > 0.015 && mapReach(xy) <= 0.09, 'the reach follows the spacing');
+    const landmarks = createMediaValue('data', {
+        kind: 'landmarks', space: 'yue2.tags', names: ['a', 'b', 'c', 'd'], xy,
+        vectors: [[1, 0], [0, 1], [1, 1], [0, 0]], rowNorms: [[1], [3], [5], [7]],
+    });
+    const spotted = (await run('vector.map', { spots: [{ x: 0.9, y: 0.9 }] }, { landmarks })).vector;
+    eq([spotted.space, spotted.payload.values.map((v) => Math.round(v * 100) / 100), spotted.payload.label.split(' ')[0]], ['yue2.tags', [1, 1], 'c'], 'a spot alone at a landmark is that landmark');
+    assert(Math.abs(spotted.payload.rowNorms[0] - 5) < 1e-6, 'and its norms');
+    // PCA: points along one line land along one axis; fitPlane keeps the order and the plane.
+    const line = [[0, 0, 0], [1, 2, 0], [2, 4, 0], [3, 6, 0.01]];
+    const along = pcaCoords(line, 2).map((c) => c[0]);
+    assert(along.every((v, i) => i === 0 || Math.sign(v - along[i - 1]) === Math.sign(along[1] - along[0])), 'the first axis runs along the line');
+    const plane = fitPlane([[0, 0], [1, 0], [100, 0], [2, 1]]);
+    assert(plane.every(([x, y]) => x >= 0.06 && x <= 0.94 && y >= 0.06 && y <= 0.94) && plane[1][0] > 0.15, `a far point (linear alone: x 0.07) does not squeeze the rest (${JSON.stringify(plane)})`);
+
     const { tagEmbedsOf } = require('../src/models/blueprints/live_music.js');
     const block = new Float32Array(12 * 2048).fill(0.5);
     const shell = createVector('yue2.tags', block, { rowNorms: new Array(12).fill(64) });

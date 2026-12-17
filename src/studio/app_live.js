@@ -28,6 +28,30 @@ const live = {
     },
 
     /**
+     * The value wired into `port` of `node`, made by running only the steps that make it
+     * (where the flow routes them; a step's memo makes a repeat free). Kept per graph
+     * and the upstream step's params, so redrawing a widget asks once.
+     */
+    upstreamValue(node, port) {
+        const e = this.graph.incomingEdges(node.id).find((x) => x.toPort === port);
+        if (!e) return Promise.resolve(null);
+        const from = this.graph.getNode(e.fromNode);
+        const key = `${e.fromNode}.${e.fromPort}:${JSON.stringify(from.params || {})}`;
+        this._upstreamValues = this._upstreamValues || new WeakMap();
+        let cache = this._upstreamValues.get(this.graph);
+        if (!cache) { cache = new Map(); this._upstreamValues.set(this.graph, cache); }
+        if (!cache.has(key)) {
+            const p = this.hub.runFlow(this.graph, { targetNodeIds: [e.fromNode] }).then((res) => {
+                const out = res && res.results && res.results[e.fromNode];
+                return (out && out[e.fromPort]) || null;
+            });
+            p.catch(() => cache.delete(key));
+            cache.set(key, p);
+        }
+        return cache.get(key);
+    },
+
+    /**
      * The flow's published view: the widgets it puts on the Stage
      * (graph.stage.panels: [{ nodeId, key, label }]), drawn large.
      */
@@ -41,7 +65,7 @@ const live = {
             const pDesc = bp && (bp.params || []).find((p) => p.key === panel.key);
             if (!pDesc) continue;
             const card = document.createElement('div');
-            card.className = 'stage-panel';
+            card.className = `stage-panel panel-${pDesc.type}`;
             card.innerHTML = '<div class="stage-panel-title"></div>';
             card.firstChild.textContent = panel.label || pDesc.label;
             card.appendChild(buildControl(node, pDesc, { label: panel.label, large: true }, ctx));

@@ -37,7 +37,9 @@ const {
     MIX_BLUEPRINT,
     SUM_BLUEPRINT,
     PAD_BLUEPRINT,
+    MAP_BLUEPRINT,
 } = require('./blueprints/vectors.js');
+const { MUSIC_ATLAS_BLUEPRINT } = require('./blueprints/music_atlas.js');
 const { YUE2_ENDLESS_BLUEPRINT, MUSIC_TAGS_BLUEPRINT } = require('./blueprints/live_music.js');
 
 class BlueprintRegistry {
@@ -108,7 +110,9 @@ function createDefaultRegistry() {
        .register(MIX_BLUEPRINT)
        .register(SUM_BLUEPRINT)
        .register(PAD_BLUEPRINT)
+       .register(MAP_BLUEPRINT)
        .register(MUSIC_TAGS_BLUEPRINT)
+       .register(MUSIC_ATLAS_BLUEPRINT)
        .register(YUE2_ENDLESS_BLUEPRINT);
     return reg;
 }
@@ -197,6 +201,35 @@ function createStarterFlow(template = 'create-image', preferredModel = null) {
             { nodeId: nMusic.id, key: 'texture', label: 'Texture', advanced: true },
             { nodeId: nMusic.id, key: 'percussion', label: 'Percussion', advanced: true },
             { nodeId: nMusic.id, key: 'seed', label: 'Seed', advanced: true, hint: 'Taken when it starts.' },
+        ];
+        return g;
+    }
+
+    if (template === 'music-map') {
+        const model = preferredModel || 'YuE2-3B';
+        const g = new FlowGraph({ name: 'Music Map (YuE2)' });
+        const atlas = g.addNode({ id: 'atlas_1', blueprint: 'music.atlas', title: 'Style Atlas', x: 60, y: 200, params: { model } });
+        const map = g.addNode({ id: 'map_1', blueprint: 'vector.map', title: 'Map', x: 320, y: 200, params: { spots: [{ x: 0.5, y: 0.5 }] } });
+        const music = g.addNode({
+            id: 'music_1', blueprint: 'music.yue2_endless', title: 'Endless Music', x: 580, y: 200,
+            params: {
+                model, style: '', pace: 'quick', seed: 1,
+                energy: 0, density: 0, timbre: 0, groove: 0, valence: 0, electronic: 0, arrangement: 0, texture: 0, percussion: 0,
+            },
+        });
+        g.addEdge({ fromNode: atlas.id, fromPort: 'landmarks', toNode: map.id, toPort: 'landmarks' });
+        g.addEdge({ fromNode: map.id, fromPort: 'vector', toNode: music.id, toPort: 'tags' });
+        g.stage.primaryNodeId = music.id;
+        g.stage.panels = [{ nodeId: map.id, key: 'spots', label: 'Drag a spot across the styles · click to add one · double-click to remove' }];
+        g.promoted = [
+            { nodeId: music.id, key: 'model', label: 'Music model' },
+            { nodeId: music.id, key: 'energy', label: 'Energy', group: 'feel' },
+            { nodeId: music.id, key: 'valence', label: 'Melancholic ↔ uplifting', group: 'feel' },
+            { nodeId: music.id, key: 'density', label: 'Sparse ↔ full band', group: 'feel' },
+            { nodeId: music.id, key: 'groove', label: 'Drifting ↔ tight groove', group: 'feel' },
+            { nodeId: atlas.id, key: 'styles', label: 'Styles on the map', advanced: true, hint: 'One per line; they are placed by how the model hears them.' },
+            { nodeId: music.id, key: 'pace', label: 'Pace', advanced: true },
+            { nodeId: music.id, key: 'seed', label: 'Seed', advanced: true, hint: 'Taken when it starts.' },
         ];
         return g;
     }

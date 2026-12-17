@@ -43,6 +43,13 @@ const WORKSPACES = [
         needs: [{ modality: 'music', label: 'YuE2 (the music model and its VAE)' }],
     },
     {
+        id: 'music-map',
+        title: 'Music Map',
+        icon: '⌖',
+        description: 'Dozens of styles laid out by how the model hears them: put spots down among them and the music goes there.',
+        needs: [{ modality: 'music', label: 'YuE2 (the music model and its VAE)' }],
+    },
+    {
         id: 'llm-directed',
         title: 'Directed Image',
         icon: '✦',

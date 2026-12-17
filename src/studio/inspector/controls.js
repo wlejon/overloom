@@ -7,6 +7,7 @@
 //   rerender()                                  draw the inspector again
 //   foldState                                   Map of which control folds are open
 //   upstreamLabel(node, port) -> string|null     what is wired into a port, named (null: nothing)
+//   nodeOutput(node, port) -> Promise<value|null> the value wired into a port (runs the step making it)
 // `opts.large` asks for the Stage's large form of a widget (a published view).
 
 'use strict';
@@ -15,6 +16,7 @@ const path = require('path');
 const { escapeHtml } = require('../ui_util.js');
 const { modelControlsControl } = require('./model_controls.js');
 const { PadWidget } = require('../widgets/pad_widget.js');
+const { MapWidget } = require('../widgets/map_widget.js');
 
 function labelRow(label, extra = '') {
     return `<div class="control-label"><span>${escapeHtml(label)}</span>${extra}</div>`;
@@ -53,6 +55,7 @@ function buildControl(node, pDesc, opts, ctx) {
     if (pDesc.type === 'model') return modelControl(wrap, node, pDesc, label, hint, val, ctx);
     if (pDesc.type === 'controls') return modelControlsControl(wrap, node, pDesc, ctx);
     if (pDesc.type === 'pad') return padControl(wrap, node, pDesc, label, hint, val, ctx, opts);
+    if (pDesc.type === 'map') return mapControl(wrap, node, pDesc, label, hint, val, ctx, opts);
     if (pDesc.key === 'seed') return seedControl(wrap, node, pDesc, label, hint, val, ctx);
 
     const isNumeric = pDesc.type === 'range' ||
@@ -106,6 +109,28 @@ function padControl(wrap, node, pDesc, label, hint, val, ctx, opts = {}) {
         large: Boolean(opts.large),
         onChange: (v) => ctx.edit(node, pDesc.key, v, { coalesce: true }),
     });
+    return wrap;
+}
+
+// Spots on a map (vector.map) of the landmarks wired into pDesc.input, which it
+// asks for by running the step that makes them.
+function mapControl(wrap, node, pDesc, label, hint, val, ctx, opts = {}) {
+    wrap.innerHTML = `${opts.large ? '' : labelRow(label)}<div class="map-host"></div>${opts.large ? '' : hintHtml(hint || 'Drag a spot · click to add one · double-click to remove')}`;
+    const map = new MapWidget(wrap.querySelector('.map-host'), {
+        value: val,
+        max: pDesc.max || 4,
+        large: Boolean(opts.large),
+        onChange: (v) => ctx.edit(node, pDesc.key, v, { coalesce: true }),
+    });
+    if (!ctx.nodeOutput) {
+        map.setStatus('No landmarks');
+    } else {
+        ctx.nodeOutput(node, pDesc.input).then((value) => {
+            const p = value && value.payload;
+            if (p && Array.isArray(p.xy)) map.setLandmarks({ names: p.names, xy: p.xy });
+            else map.setStatus('Wire landmarks (a Style Atlas) into the map');
+        }, (e) => map.setStatus(`The landmarks failed: ${e.message || e}`));
+    }
     return wrap;
 }
 

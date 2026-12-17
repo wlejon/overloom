@@ -352,7 +352,7 @@ class OverloomApp {
     }
 
     _newSession(id) {
-        const mod = id === 'voice-speech' ? 'audio' : (id === 'endless-music' || id === 'music-pad') ? 'music' : 'image';
+        const mod = id === 'voice-speech' ? 'audio' : ['endless-music', 'music-pad', 'music-map'].includes(id) ? 'music' : 'image';
         const best = id === 'edit-image' ? 'qwen-image-2.1' : this._pickBestModel(mod);
         const graph = createStarterFlow(id, best);
         this._syncBestAvailableModels(graph);

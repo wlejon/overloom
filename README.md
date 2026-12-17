@@ -61,6 +61,7 @@ Click the workspace name at the top left (or press `W`) to choose what to make. 
 - **Voice & Speech**: write a script, describe the voice, and play or export the speech (Qwen3-TTS).
 - **Directed Image**: give a short idea; a language model writes the full art direction and the image follows.
 - **Image to 3D**: describe an object; it is pictured, cut out of its backdrop and rebuilt as a 3D Gaussian splat you can orbit on the Stage and export as `.ply` (TripoSplat).
+- **Endless Music**: music that never ends and goes where you steer it (YuE2, with its VAE beside it). **Play** starts it; type another style and press **Steer** (or `Ctrl+Enter`, or pause typing) and the Stage shows which part will be in the new style and when it is heard; the **Feel** sliders (energy, mood, acoustic to electronic, how full the band is, warmth, groove) change it as it plays. **Vary** starts a different piece.
 
 ![Create Image](docs/screenshots/create-image.png)
 

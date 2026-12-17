@@ -55,8 +55,14 @@ class PromptDock {
     }
 
     setRunning(running) {
-        this.runBtn.textContent = running ? 'Running…' : 'Run';
+        this.runBtn.textContent = running ? 'Running…' : (this.actionLabel || 'Run');
         this.runBtn.disabled = running;
+    }
+
+    /** What the button says instead of Run (a live step: Play, then Steer), or null for Run. */
+    setActionLabel(label) {
+        this.actionLabel = label;
+        if (!this.runBtn.disabled) this.runBtn.textContent = label || 'Run';
     }
 
     focus() { this.input.focus(); }

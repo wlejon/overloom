@@ -124,6 +124,12 @@ class FlowExecutor {
                 const node = graph.getNode(nodeId);
                 const bp = this.registry.get(node.blueprint);
                 if (!bp) throw new Error(`Unknown blueprint '${node.blueprint}' on node '${nodeId}'`);
+                // A live step is started, not run (sessions.js); a run passes it by.
+                if (bp.kind === 'session') {
+                    results.set(nodeId, {});
+                    emit({ type: 'node:done', runId, nodeId, blueprint: node.blueprint, live: true, elapsedMs: 0 });
+                    continue;
+                }
 
                 const cacheKey = execKeys.get(nodeId);
                 const bypassCache = Boolean(opts.bypassCache || bp.noCache);

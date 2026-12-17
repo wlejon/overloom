@@ -1,6 +1,6 @@
 // Overloom Studio — Inspector.
-// On the Stage it shows the workspace's controls in sections: the basics, the Look
-// (instant grading), and a folded Advanced group. The main prompt lives in the Stage's
+// On the Stage it shows the workspace's controls in sections: the basics, named
+// groups (the Look's instant grading, a live step's Feel), and a folded Advanced group. The main prompt lives in the Stage's
 // prompt dock instead. In Flow or Split it shows the selected step: where it runs, all
 // of its parameters, and its GPU shader when it has one.
 
@@ -8,6 +8,12 @@
 
 const { buildControl } = require('./controls.js');
 const { escapeHtml } = require('../ui_util.js');
+
+// Named sections a workspace can put promoted controls in (promoted item.group).
+const GROUPS = {
+    look: { title: 'Look', note: 'Look changes show instantly, without running again.' },
+    feel: { title: 'Feel', note: 'Change these while it plays: energy is heard within a second, the rest from the next part it can still change.' },
+};
 
 class Inspector {
     constructor(rootEl, app) {
@@ -84,7 +90,7 @@ class Inspector {
 
         const ctx = this._ctx();
         const main = [];
-        const look = [];
+        const groups = new Map(); // group -> controls, in the order first met
         const advanced = [];
         const dockShowsPrompt = app.stageView.promptDockVisible();
         for (const item of app.graph.promoted) {
@@ -93,15 +99,17 @@ class Inspector {
             if (!r) continue;
             const el = buildControl(r.node, r.pDesc, item, ctx);
             if (item.advanced) advanced.push(el);
-            else if (item.group === 'look') look.push(el);
-            else main.push(el);
+            else if (GROUPS[item.group]) {
+                if (!groups.has(item.group)) groups.set(item.group, []);
+                groups.get(item.group).push(el);
+            } else main.push(el);
         }
         if (main.length) this.body.appendChild(this._section('', main));
-        if (look.length) {
-            const sec = this._section('Look', look);
+        for (const [g, els] of groups) {
+            const sec = this._section(GROUPS[g].title, els);
             const note = document.createElement('div');
             note.className = 'control-hint';
-            note.textContent = 'Look changes show instantly, without running again.';
+            note.textContent = GROUPS[g].note;
             sec.insertBefore(note, sec.children[1]);
             this.body.appendChild(sec);
         }

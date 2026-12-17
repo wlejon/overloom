@@ -11,6 +11,108 @@ const { WeightResidencyCache, HardwareRouter } = require('../src/fabric/router.j
 const { FabricHub } = require('../src/fabric/transport.js');
 const { createStarterFlow } = require('../src/models/registry.js');
 
+// A live step with no model: a tone stream that records what it is handed.
+async function sessionChecks() {
+    const { createVector, vectorValues } = require('../src/ir/types.js');
+    const { BlueprintRegistry } = require('../src/models/registry.js');
+    const { FlowExecutor } = require('../src/fabric/executor.js');
+    const { SessionHost, decodeStreamChunk } = require('../src/fabric/sessions.js');
+    let constRuns = 0;
+    let handle = null;
+    const reg = new BlueprintRegistry();
+    reg.register({
+        id: 'test.const', version: '1', title: 'Const', kind: 'deterministic', modality: 'vector',
+        inputs: [], outputs: [{ name: 'vector', modality: 'vector' }],
+        params: [{ key: 'n', type: 'number', default: 1 }],
+        async run(ctx) { constRuns++; return { vector: createVector('test', [Number(ctx.params.n)]) }; },
+    });
+    reg.register({
+        id: 'test.tone', version: '1', title: 'Tone', kind: 'session', modality: 'audio',
+        inputs: [{ name: 'level', modality: 'vector', optional: true }],
+        outputs: [{ name: 'tone', modality: 'audio', stream: true }],
+        streams: [{ port: 'tone', kind: 'audio', sampleRate: 8000, channels: 1 }],
+        params: [{ key: 'pitch', type: 'number', default: 440 }],
+        async start(ctx) {
+            handle = {
+                started: { pitch: ctx.params.pitch, level: vectorValues(ctx.inputs.level)[0] },
+                applied: [], playheads: [], stopped: false,
+                async update({ params, inputs }) {
+                    await new Promise((r) => setTimeout(r, 30));
+                    handle.applied.push([params.pitch, vectorValues(inputs.level)[0]]);
+                },
+                setPlayhead(samples, port) { handle.playheads.push([samples, port]); },
+                act(action, args) { if (action === 'echo') return args; throw new Error('no such action'); },
+                stop() { handle.stopped = true; },
+            };
+            const tone = new Float32Array(800);
+            for (let i = 0; i < tone.length; i++) tone[i] = Math.sin(i * 2 * Math.PI * ctx.params.pitch / 8000);
+            ctx.emitStream('tone', { channels: [tone], sampleRate: 8000, sample0: 0 });
+            ctx.emitState({ pitch: ctx.params.pitch });
+            return handle;
+        },
+    });
+    const executor = new FlowExecutor({ registry: reg, store: null, weightCache: new WeightResidencyCache({ budgetBytes: 1 << 20 }) });
+    const g = new FlowGraph({ name: 'tone' });
+    g.addNode({ id: 'c', blueprint: 'test.const', params: { n: 1 } });
+    g.addNode({ id: 't', blueprint: 'test.tone', params: { pitch: 440 } });
+    g.addEdge({ fromNode: 'c', fromPort: 'vector', toNode: 't', toPort: 'level' });
+
+    // An ordinary run computes what feeds the live step and leaves the step itself alone.
+    const runEvents = [];
+    const run = await executor.execute(g, { onEvent: (e) => runEvents.push(e) });
+    assert(handle === null, 'a run does not start a live step');
+    assert(runEvents.some((e) => e.type === 'node:done' && e.nodeId === 't' && e.live), 'the live step is marked live in a run');
+    assert(vectorValues(run.results.get('c').vector)[0] === 1, 'its upstream ran');
+
+    for (const wire of [false, true]) {
+        handle = null;
+        const events = [];
+        const host = new SessionHost({ registry: reg, store: null, weightCache: null, executor, emit: (e) => events.push(e), wire });
+        const started = await host.start({ sessionId: 's1', graph: g.toJSON(), nodeId: 't' });
+        assert(started.streams.length === 1 && started.streams[0].port === 'tone', 'start reports the streams');
+        assert(handle.started.pitch === 440 && handle.started.level === 1, 'it starts with its params and computed inputs');
+        const chunkEvt = events.find((e) => e.type === 'session:stream');
+        assert(chunkEvt && chunkEvt.sessionId === 's1' && chunkEvt.port === 'tone', 'stream chunks are tagged with the session and port');
+        if (wire) assert(Array.isArray(chunkEvt.chunk.channels64) && !chunkEvt.chunk.channels, 'on a wire the chunk travels as base64');
+        const chunk = decodeStreamChunk(chunkEvt.chunk);
+        assert(chunk.channels[0] instanceof Float32Array && chunk.channels[0].length === 800, 'the chunk decodes to its samples');
+        assert(Math.abs(chunk.channels[0][20] - Math.sin(20 * 2 * Math.PI * 440 / 8000)) < 1e-7, 'the samples are exact');
+        assert(events.some((e) => e.type === 'session:state' && e.state.pitch === 440), 'state is emitted');
+
+        // Three edits while the first is applied: the middle one is never applied.
+        const edit = (pitch, n) => {
+            g.getNode('t').params.pitch = pitch;
+            g.getNode('c').params.n = n;
+            return host.update({ sessionId: 's1', graph: g.toJSON() });
+        };
+        const ups = [edit(500, 2), edit(600, 3), edit(700, 4)];
+        await Promise.all(ups);
+        assert(JSON.stringify(handle.applied) === JSON.stringify([[500, 2], [700, 4]]),
+            `latest value wins (applied ${JSON.stringify(handle.applied)})`);
+
+        host.playhead({ sessionId: 's1', samples: 4000, port: 'tone' });
+        assert(handle.playheads.length === 1 && handle.playheads[0][0] === 4000, 'the playhead reaches the step');
+        const echoed = await host.act({ sessionId: 's1', action: 'echo', args: { x: 7 } });
+        assert(echoed.ok && echoed.result.x === 7, 'actions return their result');
+
+        const stopped = await host.call('stopSession', { sessionId: 's1' });
+        assert(stopped.ok && handle.stopped, 'stop ends the step');
+        assert(events.some((e) => e.type === 'session:ended' && e.sessionId === 's1' && !e.error), 'session:ended is emitted');
+        assert((await host.call('listSessions')).sessions.length === 0, 'no sessions remain');
+        assert((await host.update({ sessionId: 's1', graph: g.toJSON() })).code === 'no-session', 'an update after stop is refused');
+        assert(host.call('runFlow', {}) instanceof Promise, 'call is async');
+        assert((await host.call('runFlow', {})) === undefined, 'other methods are not the host\'s');
+
+        let refused = false;
+        try { await host.start({ sessionId: 's2', graph: g.toJSON(), nodeId: 'c' }); } catch (_) { refused = true; }
+        assert(refused, 'a step that is not live cannot be started');
+        g.getNode('t').params.pitch = 440;
+        g.getNode('c').params.n = 1;
+    }
+    // The run (n=1), then n=2 and n=4 once each; the second pass finds all three memoized.
+    assert(constRuns === 3, `upstream reruns only for new values (ran ${constRuns}×)`);
+}
+
 async function main() {
     // 1. Multi-modal port & latent-space compatibility checks
     assert(canConnectPorts({ modality: 'image' }, { modality: 'image' }).ok, 'image -> image');
@@ -19,6 +121,9 @@ async function main() {
     assert(!canConnectPorts({ modality: 'latent', space: 'sd15' }, { modality: 'latent', space: 'flux' }).ok, 'sd15 -x-> flux');
     assert(canConnectPorts({ modality: 'mask' }, { modality: 'image' }).ok, 'mask -> image');
     console.log('[ok] IR modality & latent-space compatibility');
+
+    await sessionChecks();
+    console.log('[ok] live sessions: executor skips them, latest-value updates, playhead, actions, stream wire, stop');
 
     // 2. WeightResidencyCache LRU eviction & pinning
     {

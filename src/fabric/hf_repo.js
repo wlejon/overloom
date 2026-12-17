@@ -312,6 +312,14 @@ function classify(files, modelIndex, config) {
             note: d.supported ? '' : `Overloom's image generator does not run ${cls} models yet.`,
         };
     }
+    const arch = config && Array.isArray(config.architectures) ? config.architectures.join(' ') : '';
+    if (/YuE2ForCausalLM/.test(arch)) {
+        return { modality: 'music', family: 'yue2', supported: true, label: 'Music model (YuE2)', note: '' };
+    }
+    if (/YuE2VAE/.test(arch)) {
+        return { modality: 'data', family: 'yue2-vae', supported: false, label: 'YuE2 audio codec',
+            note: 'YuE2 music decodes through it; it is not run on its own.' };
+    }
     if (config && (config.tts_model_type || /tts/i.test(String(config.model_type || '')))) {
         const isQwen = Boolean(config.tts_model_type);
         return {

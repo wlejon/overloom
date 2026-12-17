@@ -9,6 +9,7 @@ const { WeightResidencyCache } = require('./router.js');
 const { FlowExecutor } = require('./executor.js');
 const { createDefaultRegistry } = require('../models/registry.js');
 const { handleModelCall } = require('./model_rpc.js');
+const { SessionHost } = require('./sessions.js');
 
 ensureTensorInit();
 
@@ -62,6 +63,16 @@ function sendEvent(event, transferList = []) {
     self.postMessage({ kind: 'event', event }, transferList);
 }
 
+// Live steps (sessions.js); their stream chunks move to the main thread without a copy.
+const sessions = new SessionHost({
+    registry, store, weightCache, executor,
+    emit: (event) => {
+        const transfers = event.type === 'session:stream' && event.chunk && Array.isArray(event.chunk.channels)
+            ? Array.from(new Set(event.chunk.channels.map((c) => c.buffer))) : [];
+        sendEvent(event, transfers);
+    },
+});
+
 self.onmessage = async (ev) => {
     const msg = ev.data || {};
     const { reqId, method, params } = msg;
@@ -80,6 +91,11 @@ self.onmessage = async (ev) => {
         const modelResult = await handleModelCall(store, method, params, sendEvent, 'local');
         if (modelResult !== undefined) {
             sendResponse(reqId, modelResult);
+            return;
+        }
+        const sessionResult = await sessions.call(method, params);
+        if (sessionResult !== undefined) {
+            sendResponse(reqId, sessionResult);
             return;
         }
 

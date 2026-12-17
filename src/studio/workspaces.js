@@ -29,6 +29,13 @@ const WORKSPACES = [
         needs: [{ modality: 'audio', label: 'a voice model' }],
     },
     {
+        id: 'endless-music',
+        title: 'Endless Music',
+        icon: '∞',
+        description: 'Music that never ends and goes where you steer it: change the style or a knob while it plays.',
+        needs: [{ modality: 'music', label: 'YuE2 (the music model and its VAE)' }],
+    },
+    {
         id: 'llm-directed',
         title: 'Directed Image',
         icon: '✦',

@@ -37,6 +37,7 @@ const {
     MIX_BLUEPRINT,
     SUM_BLUEPRINT,
 } = require('./blueprints/vectors.js');
+const { YUE2_ENDLESS_BLUEPRINT } = require('./blueprints/live_music.js');
 
 class BlueprintRegistry {
     constructor() {
@@ -72,6 +73,7 @@ class BlueprintRegistry {
             inputs: bp.inputs || [],
             outputs: bp.outputs || [],
             params: bp.params || [],
+            streams: bp.streams || [],
             defaultInlineLang: bp.defaultInlineLang || null,
             defaultInlineSource: bp.defaultInlineSource || null,
         }));
@@ -103,7 +105,8 @@ function createDefaultRegistry() {
        .register(VOICE_OF_CLIP_BLUEPRINT)
        .register(VOICE_BLUEPRINT)
        .register(MIX_BLUEPRINT)
-       .register(SUM_BLUEPRINT);
+       .register(SUM_BLUEPRINT)
+       .register(YUE2_ENDLESS_BLUEPRINT);
     return reg;
 }
 
@@ -159,6 +162,38 @@ function createStarterFlow(template = 'create-image', preferredModel = null) {
             { nodeId: nGrade.id, key: 'exposure', label: 'Exposure', group: 'look' },
             { nodeId: nGrade.id, key: 'contrast', label: 'Contrast', group: 'look' },
             { nodeId: nGrade.id, key: 'saturation', label: 'Saturation', group: 'look' },
+        ];
+        return g;
+    }
+
+    if (template === 'endless-music') {
+        const g = new FlowGraph({ name: 'Endless Music (YuE2)' });
+        const nMusic = g.addNode({
+            id: 'music_1',
+            blueprint: 'music.yue2_endless',
+            title: 'Endless Music',
+            x: 140, y: 120,
+            params: {
+                model: preferredModel || 'YuE2-3B',
+                style: 'lo-fi hip hop, mellow electric piano, soft drums, warm tape saturation',
+                energy: 0, density: 0, timbre: 0, groove: 0, valence: 0, electronic: 0,
+                arrangement: 0, texture: 0, percussion: 0, seed: 1,
+            },
+        });
+        g.stage.primaryNodeId = nMusic.id;
+        g.promoted = [
+            { nodeId: nMusic.id, key: 'style', label: 'Style', role: 'prompt' },
+            { nodeId: nMusic.id, key: 'model', label: 'Music model' },
+            { nodeId: nMusic.id, key: 'energy', label: 'Energy', group: 'feel' },
+            { nodeId: nMusic.id, key: 'valence', label: 'Melancholic ↔ uplifting', group: 'feel' },
+            { nodeId: nMusic.id, key: 'electronic', label: 'Acoustic ↔ electronic', group: 'feel' },
+            { nodeId: nMusic.id, key: 'density', label: 'Sparse ↔ full band', group: 'feel' },
+            { nodeId: nMusic.id, key: 'timbre', label: 'Warm ↔ bright', group: 'feel' },
+            { nodeId: nMusic.id, key: 'groove', label: 'Drifting ↔ tight groove', group: 'feel' },
+            { nodeId: nMusic.id, key: 'arrangement', label: 'Arrangement change', advanced: true },
+            { nodeId: nMusic.id, key: 'texture', label: 'Texture', advanced: true },
+            { nodeId: nMusic.id, key: 'percussion', label: 'Percussion', advanced: true },
+            { nodeId: nMusic.id, key: 'seed', label: 'Seed', advanced: true, hint: 'Taken when it starts.' },
         ];
         return g;
     }

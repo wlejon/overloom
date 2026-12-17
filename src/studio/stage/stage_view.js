@@ -3,6 +3,7 @@
 //           for fit / 1:1; mask brush, compare wipe and Sweep in the floating toolbar
 //   scene3d an orbitable Gaussian-splat model with the picture it came from as an inset
 //   audio   the audio deck (waveform, seek, play)
+//   live    the live deck: a live step playing (stage/live_deck.js)
 // plus the empty state, live run progress, a persistent error card, the prompt dock and Takes.
 
 'use strict';
@@ -11,6 +12,7 @@ const { GpuViewport } = require('../gpu_viewport.js');
 const { drawRgbaTo2DCanvas } = require('../gpu_viewport.js');
 const { SplatViewer } = require('./splat_viewer.js');
 const { AudioDeck } = require('./audio_deck.js');
+const { LiveDeck } = require('./live_deck.js');
 const { ImageTools } = require('./image_tools.js');
 const { TakesStrip } = require('./takes_strip.js');
 const { PromptDock } = require('./prompt_dock.js');
@@ -23,7 +25,7 @@ class StageView {
     constructor(rootEl, callbacks = {}) {
         this.root = rootEl;
         this.callbacks = callbacks;
-        this.stageMode = 'empty'; // 'empty' | 'image' | 'audio' | 'scene3d'
+        this.stageMode = 'empty'; // 'empty' | 'image' | 'audio' | 'scene3d' | 'live'
         this.imgW = 0;
         this.imgH = 0;
         this.zoom = 'fit';
@@ -55,6 +57,7 @@ class StageView {
                     </div>
 
                     <div class="audio-view" id="audio-view"></div>
+                    <div class="live-view" id="live-view"></div>
 
                     <div class="empty-state visible" id="empty-state">
                         <div class="empty-card">
@@ -96,6 +99,12 @@ class StageView {
         this.splat = new SplatViewer(this.sceneCanvas, { onAutoSpinChange: () => this._renderToolbar() });
         this.audioView = q('#audio-view');
         this.audioDeck = new AudioDeck(this.audioView);
+        this.liveView = q('#live-view');
+        this.liveDeck = new LiveDeck(this.liveView, {
+            onPlay: () => this._cb('onLivePlay'),
+            onStop: () => this._cb('onLiveStop'),
+            onVolume: (v) => this._cb('onLiveVolume', v),
+        });
         this.emptyEl = q('#empty-state');
         this.toolbar = q('#stage-toolbar');
         this.infoEl = q('#stage-info');
@@ -141,6 +150,7 @@ class StageView {
         this.imageView.classList.toggle('visible', mode === 'image');
         this.sceneView.classList.toggle('visible', mode === 'scene3d');
         this.audioView.classList.toggle('visible', mode === 'audio');
+        this.liveView.classList.toggle('visible', mode === 'live');
         this.splat.setVisible(mode === 'scene3d');
         if (mode !== 'image') {
             if (this.tools.maskMode) this.tools.toggleMask(false);
@@ -318,6 +328,14 @@ class StageView {
     presentAudio(audio, { meta = '', chips = [] } = {}) {
         this._setMode('audio');
         this.audioDeck.show(audio, meta);
+        this.setInfo(chips);
+    }
+
+    // ── Live ─────────────────────────────────────────────────────────────────
+    /** The live deck for a live step (it keeps its own state while hidden). */
+    presentLive({ chips = [] } = {}) {
+        this._setMode('live');
+        this.liveDeck.show();
         this.setInfo(chips);
     }
 

@@ -12,6 +12,7 @@ const { FlowExecutor } = require('./executor.js');
 const { createDefaultRegistry } = require('../models/registry.js');
 const { encodeSplatCloud } = require('../ir/splat_cloud.js');
 const { handleModelCall } = require('./model_rpc.js');
+const { SessionHost } = require('./sessions.js');
 
 function bytesToBase64(u8) {
     if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
@@ -174,9 +175,15 @@ function startOverloomServer(options = {}) {
     wss.on('connection', (ws) => {
         let authed = !token;
         console.log('[overloom-server] client connected');
+        // A client's live steps are its own and end when it leaves.
+        const sessions = new SessionHost({
+            registry, store, weightCache, executor, wire: true,
+            emit: (event) => sendJson(ws, { kind: 'event', event: Object.assign({ nodeOrigin: nodeId }, event) }),
+        });
 
         ws.onclose = () => {
             console.log('[overloom-server] client disconnected');
+            sessions.stopAll();
         };
 
         ws.onmessage = async (ev) => {
@@ -236,6 +243,11 @@ function startOverloomServer(options = {}) {
 
                 const modelResult = await handleModelCall(store, method, params,
                     (event) => sendJson(ws, { kind: 'event', event }), nodeId);
+                const sessionResult = modelResult === undefined ? await sessions.call(method, params) : undefined;
+                if (sessionResult !== undefined) {
+                    sendJson(ws, { kind: 'response', reqId, ok: true, result: sessionResult });
+                    return;
+                }
                 if (modelResult !== undefined) {
                     sendJson(ws, { kind: 'response', reqId, ok: true, result: modelResult });
                     return;

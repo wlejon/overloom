@@ -12,6 +12,7 @@ const { base64ToBytes, bytesToBase64, serializeMediaForWire } = require('./remot
 const { FlowGraph } = require('../ir/graph.js');
 const { decodeSplatCloud } = require('../ir/splat_cloud.js');
 const { handleModelCall } = require('./model_rpc.js');
+const { SessionHost, decodeStreamChunk } = require('./sessions.js');
 
 /** An RPC failure as an Error, keeping the far side's `code` ('gated', 'not-found', ...). */
 function rpcError(msg, fallback) {
@@ -161,6 +162,10 @@ class DirectLocalTransport {
             weightCache: this.weightCache,
         });
         this.listeners = new Set();
+        this.sessions = new SessionHost({
+            registry: this.registry, store: this.store, weightCache: this.weightCache, executor: this.executor,
+            emit: (evt) => this._emit(evt),
+        });
     }
 
     async start() {
@@ -188,6 +193,8 @@ class DirectLocalTransport {
         }
         const modelResult = await handleModelCall(this.store, method, params, (e) => this._emit(e), 'local');
         if (modelResult !== undefined) return modelResult;
+        const sessionResult = await this.sessions.call(method, params);
+        if (sessionResult !== undefined) return sessionResult;
         if (method === 'cancelRun') {
             if (params.runId) this.executor.cancelRun(params.runId);
             else this.executor.cancelAll();
@@ -225,6 +232,7 @@ class DirectLocalTransport {
     }
 
     close() {
+        this.sessions.stopAll();
         this.executor.clearMemo();
         this.weightCache.clear(true);
     }
@@ -291,6 +299,7 @@ class RemotePeerTransport {
                         });
                         delete evt.preview.pngBase64;
                     }
+                    if (evt.type === 'session:stream') evt.chunk = decodeStreamChunk(evt.chunk);
                     for (const fn of this.listeners) {
                         try { fn(evt); } catch (_) {}
                     }
@@ -503,6 +512,32 @@ class FabricHub {
     /** Model `model`'s control pack on machine `nodeId`: { pack, variant } (models/packs.js). */
     describeControls(nodeId, model) {
         return this.getTransport(nodeId).call('describeControls', { model });
+    }
+
+    // ── Live steps (sessions.js). Their streams and state arrive as hub events:
+    // session:stream { sessionId, port, chunk }, session:event, session:state, session:ended.
+
+    /** Start live step `nodeId` of `graph` on machine `machineId`: { sessionId, streams }. */
+    startSession(machineId, sessionId, graph, nodeId, deviceMap = {}) {
+        return this.getTransport(machineId).call('startSession', { sessionId, graph, nodeId, deviceMap });
+    }
+
+    /** Hand a running live step its newest params and inputs (latest wins). */
+    updateSession(machineId, sessionId, graph, deviceMap = {}) {
+        return this.getTransport(machineId).call('updateSession', { sessionId, graph, deviceMap });
+    }
+
+    /** How many samples of its stream have been played. */
+    sessionPlayhead(machineId, sessionId, samples, port) {
+        return this.getTransport(machineId).call('sessionPlayhead', { sessionId, samples, port });
+    }
+
+    sessionAct(machineId, sessionId, action, args) {
+        return this.getTransport(machineId).call('sessionAct', { sessionId, action, args });
+    }
+
+    stopSession(machineId, sessionId) {
+        return this.getTransport(machineId).call('stopSession', { sessionId });
     }
 
     /** Download (or link) a model on `nodeId`. */

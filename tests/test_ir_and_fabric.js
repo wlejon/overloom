@@ -144,6 +144,55 @@ function streamPlayerChecks() {
     assert(p.recent(1) === null, 'reset forgets it');
 }
 
+// A list through a step that takes one item: it runs once per item, each item with its own
+// memo and settings, so changing or retaking one line runs that line alone.
+async function listChecks() {
+    const { createList, createMediaValue, isListValue } = require('../src/ir/types.js');
+    const { BlueprintRegistry } = require('../src/models/registry.js');
+    const { FlowExecutor } = require('../src/fabric/executor.js');
+    const reg = new BlueprintRegistry();
+    let said = 0;
+    reg.register({
+        id: 'test.lines', version: '1', title: 'Lines', kind: 'deterministic', modality: 'text',
+        inputs: [], outputs: [{ name: 'lines', modality: 'text', list: true }],
+        params: [{ key: 'text', type: 'textarea', default: '' }, { key: 'ids', type: 'text', default: '' }],
+        async run(ctx) {
+            const lines = String(ctx.params.text).split('\n');
+            const ids = String(ctx.params.ids).split(',');
+            return { lines: createList('text', lines.map((t) => createMediaValue('text', { text: t })), ids) };
+        },
+    });
+    reg.register({
+        id: 'test.say', version: '1', title: 'Say', kind: 'model', modality: 'text',
+        inputs: [{ name: 'text', modality: 'text' }], outputs: [{ name: 'said', modality: 'text' }],
+        params: [{ key: 'seed', type: 'number', default: 1 }],
+        async run(ctx) { said++; return { said: createMediaValue('text', { text: `${ctx.inputs.text.payload.text}/${ctx.params.seed}` }) }; },
+    });
+    reg.register({
+        id: 'test.join', version: '1', title: 'Join', kind: 'deterministic', modality: 'text',
+        inputs: [{ name: 'parts', modality: 'text', list: true }], outputs: [{ name: 'text', modality: 'text' }],
+        params: [],
+        async run(ctx) { return { text: createMediaValue('text', { text: ctx.inputs.parts.payload.items.map((v) => v.payload.text).join(' | ') }) }; },
+    });
+    const ex = new FlowExecutor({ registry: reg, store: null, weightCache: null });
+    const g = new FlowGraph({ name: 'lists' });
+    const lines = g.addNode({ id: 'lines', blueprint: 'test.lines', params: { text: 'hello\nthere\nfriend', ids: 'a,b,c' } });
+    g.addNode({ id: 'say', blueprint: 'test.say', params: { seed: 1 } });
+    g.addNode({ id: 'join', blueprint: 'test.join', params: {} });
+    g.addEdge({ fromNode: 'lines', fromPort: 'lines', toNode: 'say', toPort: 'text' });
+    g.addEdge({ fromNode: 'say', fromPort: 'said', toNode: 'join', toPort: 'parts' });
+    const text = async () => (await ex.execute(g)).results.get('join').text.payload.text;
+    assert(await text() === 'hello/1 | there/1 | friend/1' && said === 3, `each line said once (${said})`);
+    const r = await ex.execute(g);
+    assert(isListValue(r.results.get('say').said) && r.results.get('say').said.payload.keys.join() === 'a,b,c', 'the per-item output keeps the keys');
+    g.getNode('say').itemParams = { b: { seed: 7 } };
+    assert(await text() === 'hello/1 | there/7 | friend/1' && said === 4, `retaking line b runs it alone (${said})`);
+    g.getNode('lines').params.text = 'hello\nthere\nfriends';
+    assert(await text() === 'hello/1 | there/7 | friends/1' && said === 5, `editing line c runs it alone, b keeps its take (${said})`);
+    g.getNode('lines').params = { text: 'new\nhello\nthere\nfriends', ids: 'd,a,b,c' };
+    assert(await text() === 'new/1 | hello/1 | there/7 | friends/1' && said === 6, `a line inserted first runs alone, the rest keep theirs (${said})`);
+}
+
 // Song Radio's sheets (models/blueprints/vocalise.js songSheet) and its step's shape.
 function songChecks() {
     const { songSheet, vocaliseSheet } = require('../src/models/blueprints/vocalise.js');
@@ -204,6 +253,8 @@ async function main() {
     streamPlayerChecks();
     journeyChecks();
     songChecks();
+    await listChecks();
+    console.log('[ok] lists: a step runs per item, each item its own memo and settings (retake one line, edit one, insert one)');
     console.log('[ok] song radio: sheets per voice and seed, words of your own, its step and template');
     console.log('[ok] journeys: a drawn path, travelled over its minutes, the puck moved every 4 s');
     console.log('[ok] stream player: ring feed, playhead, the last seconds heard (also after stop)');

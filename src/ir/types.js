@@ -15,6 +15,7 @@ const MODALITIES = Object.freeze({
     control:   { id: 'control',   label: 'Control',   badge: 'CTL', color: '#facc15' },
     vector:    { id: 'vector',    label: 'Vector',    badge: 'VEC', color: '#c084fc' },
     data:      { id: 'data',      label: 'Data',      badge: 'DAT', color: '#64748b' },
+    list:      { id: 'list',      label: 'List',      badge: 'LST', color: '#2dd4bf' },
 });
 
 const MODALITY_LIST = Object.freeze(Object.keys(MODALITIES));
@@ -34,6 +35,8 @@ function getModalityInfo(name) {
  */
 function canConnectPorts(outPort, inPort) {
     if (!outPort || !inPort) return { ok: false, reason: 'Missing port descriptor' };
+    // A list's items connect as one of them would: a list into a port for one item runs
+    // the step once per item; one item into a list port is a list of one.
 
     const outType = outPort.modality || 'data';
     const inTypes = Array.isArray(inPort.accepts)
@@ -133,7 +136,26 @@ function vectorValues(v, space) {
     return Float32Array.from(v.payload.values);
 }
 
+/**
+ * A list of values of one modality (`of`), each under a stable key: a script's row id,
+ * carried through every step that runs per item, so an item keeps its own takes and
+ * settings while others change. A port that takes a whole list says `list: true`
+ * beside the modality of its items.
+ */
+function createList(of, items, keys = null, meta = {}) {
+    const arr = Array.from(items || []);
+    const ks = keys ? Array.from(keys, String) : arr.map((_, i) => String(i));
+    if (ks.length !== arr.length) throw new TypeError('createList: one key per item');
+    return createMediaValue('list', { of, items: arr, keys: ks }, meta);
+}
+
+function isListValue(v) {
+    return isMediaValue(v) && v.modality === 'list' && v.payload && Array.isArray(v.payload.items);
+}
+
 module.exports = {
+    createList,
+    isListValue,
     MODALITIES,
     MODALITY_LIST,
     isModality,

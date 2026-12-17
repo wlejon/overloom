@@ -56,6 +56,9 @@ class FlowGraph {
             x: typeof spec.x === 'number' ? spec.x : 80,
             y: typeof spec.y === 'number' ? spec.y : 80,
             params: clonePlain(spec.params || {}),
+            // Per-item settings when the step runs once per item of a list (item key -> params
+            // merged over `params`): an item's own seed is how one line is retaken.
+            itemParams: clonePlain(spec.itemParams || {}),
             placement: clonePlain(spec.placement || { mode: 'auto', nodeId: null, deviceIndex: null }),
             disabled: Boolean(spec.disabled),
             // Glass-box hierarchical internals: optional subflow JSON or inline .bk / JS code.
@@ -245,6 +248,7 @@ class FlowGraph {
                 bpVersion: blueprintVersions[node.blueprint] || '1',
                 weightHash: weightHashes[id] || weightHashes[node.blueprint] || '',
                 params: node.params,
+                itemParams: node.itemParams,
                 disabled: node.disabled,
                 inlineSource: node.inlineSource,
                 subflow: node.subflow,

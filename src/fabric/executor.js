@@ -4,7 +4,7 @@
 'use strict';
 
 const { FlowGraph } = require('../ir/graph.js');
-const { isMediaValue, createMediaValue } = require('../ir/types.js');
+const { isMediaValue, createMediaValue, createList, isListValue } = require('../ir/types.js');
 const { hashObject } = require('../ir/hash.js');
 const { ensureTensorInit } = require('./hardware.js');
 
@@ -21,7 +21,8 @@ function disposeValuePayload(val) {
 }
 
 class FlowExecutor {
-    constructor({ registry, store, weightCache, maxMemoEntries = 64 }) {
+    // Entries are steps' outputs and, for a step run per item of a list, each item's.
+    constructor({ registry, store, weightCache, maxMemoEntries = 512 }) {
         this.registry = registry;
         this.store = store;
         this.weightCache = weightCache;
@@ -211,6 +212,28 @@ class FlowExecutor {
                     },
                 };
 
+                // One item wired where the step takes a list is a list of one.
+                for (const p of bp.inputs || []) {
+                    const v = inputs[p.name];
+                    if (p.list && v !== undefined && !isListValue(v)) inputs[p.name] = createList(v.modality, [v], ['0'], { contentHash: v.contentHash });
+                }
+                // A list wired where the step takes one item: it runs once per item.
+                const mapped = mappedInputs(bp, inputs);
+                if (mapped) {
+                    const out = await this._runPerItem({ bp, node, ctx, inputs, mapped, bpVersion: bpVersions[node.blueprint] || '1', bypassCache, emit, runId });
+                    if (runState.cancelled) {
+                        emit({ type: 'run:cancelled', runId, nodeId });
+                        return { runId, cancelled: true, results, metrics };
+                    }
+                    const elapsedMs = Date.now() - t0;
+                    results.set(nodeId, out.outputs);
+                    if (!bypassCache && !hasLoopEdge) this._putMemo(cacheKey, out.outputs);
+                    metrics.nodesExecuted++;
+                    metrics.nodeTimingsMs[nodeId] = elapsedMs;
+                    emit({ type: 'node:done', runId, nodeId, blueprint: node.blueprint, cached: false, elapsedMs, cacheKey, items: out.ran, itemsCached: out.cached });
+                    continue;
+                }
+
                 let rawOutputs;
                 const runOnDevice = async () => bp.run(ctx);
                 if (typeof bro !== 'undefined' && bro.tensor && typeof bro.tensor.withDevice === 'function' &&
@@ -281,7 +304,73 @@ class FlowExecutor {
     }
 }
 
+/**
+ * The inputs a step runs per item of: lists wired into ports that take one item.
+ * Returns null when none, else { ports, keys } (the first list's keys; every mapped
+ * list must have as many items).
+ */
+function mappedInputs(bp, inputs) {
+    const ports = [];
+    for (const p of bp.inputs || []) {
+        const v = inputs[p.name];
+        if (!p.list && isListValue(v)) ports.push(p.name);
+    }
+    if (!ports.length) return null;
+    const keys = inputs[ports[0]].payload.keys;
+    for (const name of ports) {
+        if (inputs[name].payload.items.length !== keys.length) {
+            throw new Error(`Lists of different lengths meet at '${name}' (${inputs[name].payload.items.length} and ${keys.length} items)`);
+        }
+    }
+    return { ports, keys };
+}
+
+FlowExecutor.prototype._runPerItem = async function _runPerItem({ bp, node, ctx, inputs, mapped, bpVersion, bypassCache, emit, runId }) {
+    const perPort = {};    // output port -> items
+    const ofPort = {};     // output port -> the items' modality
+    let ran = 0, cached = 0;
+    const n = mapped.keys.length;
+    for (let i = 0; i < n; i++) {
+        ctx.checkCancelled();
+        const itemKey = mapped.keys[i];
+        const itemInputs = Object.assign({}, inputs);
+        for (const name of mapped.ports) itemInputs[name] = inputs[name].payload.items[i];
+        const itemParams = Object.assign({}, node.params || {}, (node.itemParams || {})[itemKey] || {});
+        const inHashes = {};
+        for (const [name, v] of Object.entries(itemInputs)) inHashes[name] = isMediaValue(v) ? (v.contentHash || hashObject(v.payload)) : hashObject(v);
+        const key = `item:${hashObject({ bp: node.blueprint, v: bpVersion, p: itemParams, src: node.inlineSource || '', in: inHashes })}`;
+        let outputs;
+        if (!bypassCache && this.memo.has(key)) {
+            outputs = this.memo.get(key).outputs;
+            cached++;
+        } else {
+            emit({ type: 'node:progress', runId, nodeId: node.id, step: i, totalSteps: n, detail: `Item ${i + 1} of ${n}` });
+            const raw = await bp.run(Object.assign({}, ctx, { params: itemParams, inputs: itemInputs, itemKey, itemIndex: i, itemCount: n }));
+            outputs = {};
+            for (const [port, val] of Object.entries(raw || {})) {
+                outputs[port] = isMediaValue(val) ? val : createMediaValue('data', val);
+                if (!outputs[port].contentHash) outputs[port].contentHash = hashObject({ k: key, p: port });
+            }
+            if (!bypassCache) this._putMemo(key, outputs);
+            ran++;
+        }
+        for (const [port, val] of Object.entries(outputs)) {
+            if (!perPort[port]) perPort[port] = new Array(n).fill(null);
+            perPort[port][i] = val;
+            ofPort[port] = val.modality;
+        }
+    }
+    const outputs = {};
+    for (const [port, items] of Object.entries(perPort)) {
+        outputs[port] = createList(ofPort[port], items, mapped.keys, {
+            contentHash: hashObject({ items: items.map((v) => v && v.contentHash) }),
+        });
+    }
+    return { outputs, ran, cached };
+};
+
 module.exports = {
+    mappedInputs,
     FlowExecutor,
     disposeValuePayload,
 };

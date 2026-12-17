@@ -40,6 +40,7 @@ class LiveDeck {
                 <div class="live-controls">
                     <button class="btn btn-primary live-play">Play</button>
                     <button class="btn live-keep" title="Keep the last 30 s heard as a take (K)">Keep 30 s</button>
+                    <button class="btn live-keep-song live-song-only" title="Keep the whole song playing as a take, once it is made">Keep song</button>
                     <button class="btn live-skip live-song-only" title="On to the next song">Skip</button>
                     <button class="btn live-more live-song-only" title="A new take of the song playing, next">More like this</button>
                     <div class="live-meter" title="Level"><div class="live-meter-fill"></div></div>
@@ -95,6 +96,8 @@ class LiveDeck {
         this.keepBtn.addEventListener('click', () => this._cb('onKeep', 30));
         // A song stream's own controls (models/blueprints/song_radio.js); the branch row is the endless stream's.
         q('.live-skip').addEventListener('click', () => this.playing && this._cb('onAct', 'skip', {}));
+        this.keepSongBtn = q('.live-keep-song');
+        this.keepSongBtn.addEventListener('click', () => this._cb('onKeepSong'));
         q('.live-more').addEventListener('click', () => this.playing && this._cb('onAct', 'more', {}));
         this.hintEl = q('.live-hint');
         this.branchesEl = q('.live-branches');
@@ -156,6 +159,8 @@ class LiveDeck {
         if (this.status === 'starting') this.setStatus('playing');
         this.lockedEl.style.display = state.scoreLocked ? '' : 'none';
         this._setSongs(state.kind === 'songs');
+        this.keepSongBtn.disabled = !state.onAirWhole;
+        this.keepSongBtn.title = state.onAirWhole ? 'Keep the whole song playing as a take' : 'Keep the whole song playing as a take (once it is made)';
         this._renderText();
         this._renderBranches();
         this._drawLane();

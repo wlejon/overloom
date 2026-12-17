@@ -28,17 +28,37 @@ const live = {
         if (!output) { this.toast('Nothing has played yet to keep'); return null; }
         const a = output.audio;
         const name = a.script ? a.script.split(' · ')[0] : 'Live';
-        const take = this.graph.recordTake(`${name} · ${Math.round(a.durationSec)} s`, { metrics: {} });
+        return this._keepAudio(output, `${name} · ${Math.round(a.durationSec)} s`, name === 'Live' ? '' : name);
+    },
+
+    /**
+     * The whole song playing on a song radio (its own audio, no crossfades) kept as
+     * a take; resolves the take, or null (a toast says why).
+     */
+    async keepSong() {
+        const output = await this.live.song();
+        if (!output) return null;
+        const a = output.audio;
+        const m = Math.floor(a.durationSec / 60), s = Math.round(a.durationSec % 60);
+        return this._keepAudio(output, `${a.script} · ${m}:${String(s).padStart(2, '0')}`, a.script.split(' · ')[0]);
+    },
+
+    // A live output kept as a take, and measured: what CLAP hears in it (the middle ten
+    // seconds of a long one) against `asked`, the style it was made under.
+    _keepAudio(output, label, asked) {
+        const a = output.audio;
+        const take = this.graph.recordTake(label, { metrics: {} });
         this.session.outputs.set(take.id, output);
         this.stageView.renderTakes(this.graph, this.session.outputs);
-        this.toast(`Kept ${Math.round(a.durationSec)} s as a take`, { kind: 'ok' });
-        // What it sounds like, measured in the local worker (CLAP, models/sounds_like.js);
-        // with no CLAP on this machine the take just has no "like ...".
-        const n = a.samples.length;
-        const mono = new Float32Array(n);
-        for (let i = 0; i < n; i++) mono[i] = a.right ? 0.5 * (a.samples[i] + a.right[i]) : a.samples[i];
-        // The tag it was made under: a pad's blend reads "jazz trio 62%", a song "jazz trio #3".
-        const asked = name === 'Live' ? '' : name.replace(/\s*(\d+%|#\d+)$/, '');
+        this.toast(`Kept ${label} as a take`, { kind: 'ok' });
+        // Measured in the local worker (CLAP, models/sounds_like.js); with no CLAP on this
+        // machine the take just has no "like ...".
+        const win = Math.min(a.samples.length, a.sampleRate * 10);
+        const from = Math.max(0, Math.floor((a.samples.length - win) / 2));
+        const mono = new Float32Array(win);
+        for (let i = 0; i < win; i++) mono[i] = a.right ? 0.5 * (a.samples[from + i] + a.right[from + i]) : a.samples[from + i];
+        // A pad's blend reads "jazz trio 62%", a song "jazz trio #3": the style is before those.
+        asked = String(asked || '').replace(/\s*(\d+%|#\d+)$/, '');
         this.hub.local.call('soundsLike', { samples: mono, sampleRate: a.sampleRate, asked }).then((s) => {
             if (!s || !this.graph.takes.includes(take)) return;
             take.metrics.soundsLike = s;

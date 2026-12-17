@@ -109,6 +109,7 @@ class StageView {
             onCommitBranch: (id) => this._cb('onLiveAct', 'commit', { id }),
             onDiscardBranch: (id) => this._cb('onLiveAct', 'discard', { id }),
             onAct: (action, args) => this._cb('onLiveAct', action, args),
+            onKeepSong: () => this._cb('onLiveKeepSong'),
         });
         this.livePanels = this.liveDeck.panels;
         this.emptyEl = q('#empty-state');

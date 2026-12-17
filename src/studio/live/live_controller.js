@@ -12,6 +12,24 @@ const { StreamPlayer } = require('./stream_player.js');
 
 const TICK_MS = 100;
 const HEAR_EVERY = 10; // seconds of play between CLAP's readings of the music
+
+/** Stereo audio as a take's output (a waveform's peaks, its length, what it was). */
+function audioOutput(left, right, sampleRate, script) {
+    const peaks = [];
+    const bins = 256, size = Math.max(1, Math.floor(left.length / bins));
+    for (let b = 0; b < bins; b++) {
+        let mx = 0;
+        for (let i = b * size, e = Math.min(left.length, i + size); i < e; i++) mx = Math.max(mx, Math.abs(left[i]), right ? Math.abs(right[i]) : 0);
+        peaks.push(Number(mx.toFixed(4)));
+    }
+    return {
+        kind: 'audio',
+        metrics: {},
+        where: '',
+        audio: { samples: left, right: right || null, sampleRate, peaks, durationSec: left.length / sampleRate, script, model: '' },
+        thumb: null,
+    };
+}
 const UPDATE_DEBOUNCE_MS = 200;
 const TEXT_DEBOUNCE_MS = 1200;
 
@@ -124,29 +142,16 @@ class LiveController {
         if (!this.heardFrom || this.heardFrom.graph !== graph) return null;
         const r = this.player.recent(seconds);
         if (!r || r.channels[0].length < r.sampleRate * 0.5) return null;
-        const [left, right] = r.channels;
-        const peaks = [];
-        const bins = 256, size = Math.max(1, Math.floor(left.length / bins));
-        for (let b = 0; b < bins; b++) {
-            let mx = 0;
-            for (let i = b * size, e = Math.min(left.length, i + size); i < e; i++) mx = Math.max(mx, Math.abs(left[i]), right ? Math.abs(right[i]) : 0);
-            peaks.push(Number(mx.toFixed(4)));
-        }
-        return {
-            kind: 'audio',
-            metrics: {},
-            where: '',
-            audio: {
-                samples: left,
-                right: right || null,
-                sampleRate: r.sampleRate,
-                peaks,
-                durationSec: left.length / r.sampleRate,
-                script: this.heardFrom.tag || '',
-                model: '',
-            },
-            thumb: null,
-        };
+        return audioOutput(r.channels[0], r.channels[1], r.sampleRate, this.heardFrom.tag || '');
+    }
+
+    /**
+     * The whole song playing on a song stream (models/blueprints/song_radio.js), its own
+     * audio without the crossfades, as a take's output; null when it cannot be had.
+     */
+    async song() {
+        const a = await this.act('song', {});
+        return a ? audioOutput(a.left, a.right, a.sampleRate, a.tag || '') : null;
     }
 
     _feeds(graph, fromId, toId) {

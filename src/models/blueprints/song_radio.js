@@ -44,6 +44,7 @@ function stateOf(st, voiceName) {
     const onAir = songs.find((g) => g.onAir);
     return {
         kind: 'songs',
+        onAirWhole: Boolean(onAir && onAir.built),
         playhead: s.playhead,
         tag: onAir ? onAir.tag : '',
         voice: voiceName,
@@ -198,6 +199,17 @@ const YUE2_SONGS_BLUEPRINT = {
                     enqueue(Object.assign({}, like, { seed: ++seed, tag: `${like.tag.replace(/ #\d+$/, '')} #${count}` }), true);
                     pushState(true);
                     return true;
+                }
+                if (action === 'song') {
+                    // The song on air (or args.song), whole: its own audio, no crossfades.
+                    const songs = st.stats.songs || [];
+                    const s = args.song != null ? songs.find((g) => g.index === Number(args.song)) : songs.find((g) => g.onAir);
+                    if (!s) throw new Error('No song is playing.');
+                    if (!s.built) throw new Error('This song is still being made; keep it once the deck says it is whole.');
+                    const a = st.getAudio(s.index);
+                    if (!a) throw new Error('This song\'s audio is no longer held.');
+                    const n = a.frames;
+                    return { left: a.samples.slice(0, n), right: a.samples.slice(n, 2 * n), sampleRate: a.sampleRate, tag: s.tag };
                 }
                 if (action === 'stats') return st.stats;
                 throw new Error(`Song radio has no action '${action}'.`);

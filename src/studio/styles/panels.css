@@ -36,39 +36,63 @@
     flex-direction: column;
     gap: 18px;
 }
-.drawer-section { display: flex; flex-direction: column; gap: 9px; }
-.drawer-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.drawer-section { display: flex; flex-direction: column; gap: 8px; }
+.drawer-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; }
+.drawer-section-head .section-title { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-muted); }
+.drawer-head-right { display: flex; align-items: center; gap: 6px; }
+.drawer-head-right select { width: auto; max-width: 180px; }
+.drawer-stack { display: flex; flex-direction: column; gap: 6px; }
+.drawer-more { align-self: flex-start; }
 
-.hw-card, .model-card, .server-card {
+/* A machine: its name and state on one line, its GPU under it. */
+.machine-card {
     background: var(--bg-elevated);
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    padding: 11px 13px;
+    padding: 10px 12px;
     display: flex;
     flex-direction: column;
     gap: 7px;
 }
-.server-card.connected { border-color: rgba(52, 211, 153, 0.4); }
-.server-card.failed { border-color: rgba(251, 113, 133, 0.45); }
-.server-actions { display: flex; gap: 6px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
-.server-form { display: flex; flex-direction: column; gap: 8px; }
+.machine-card.bad { border-color: rgba(251, 113, 133, 0.45); }
+.machine-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; }
+.machine-name { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; min-width: 0; }
+.machine-actions { display: flex; align-items: center; gap: 4px; }
+.machine-state { font-size: 11px; color: var(--ink-muted); margin-right: 4px; }
+.machine-gpu { display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; }
+.status-dot.bad { background: var(--rose); }
+.server-form { gap: 8px; }
 .server-form-row { display: flex; gap: 6px; }
+.server-form-row input { flex: 1 1 auto; min-width: 0; }
+.server-form-row input[type=password] { flex: 0 0 110px; }
+.server-cmd { display: flex; align-items: center; gap: 8px; font-size: 11px; min-width: 0; }
+.server-cmd > span { white-space: nowrap; }
+.server-cmd code { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink-dim); }
 .server-error { font-size: 11.5px; color: #fda4af; }
-.vram-bar { height: 6px; border-radius: 3px; background: var(--bg-canvas); overflow: hidden; }
+.vram-bar { height: 5px; border-radius: 3px; background: var(--bg-canvas); overflow: hidden; }
 .vram-fill { height: 100%; background: linear-gradient(90deg, var(--emerald), var(--cyan)); }
-.model-group-title { font-size: 11.5px; font-weight: 600; color: var(--ink-dim); margin-top: 4px; }
-.model-row {
+
+/* A model: name, size and kind, then the steps it gives a flow. */
+.model-group-title { font-size: 11.5px; font-weight: 600; color: var(--ink-dim); margin-top: 6px; }
+.model-item {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 7px 10px;
+    flex-direction: column;
+    gap: 7px;
+    padding: 8px 10px;
     border-radius: var(--radius-sm);
     background: var(--bg-elevated);
     border: 1px solid var(--border);
 }
+.model-item.dim { background: transparent; padding: 5px 10px; }
+.model-item.dim .model-row-name { color: var(--ink-dim); }
+.model-item-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.model-item-info { display: flex; flex-direction: column; min-width: 0; }
 .model-row-name { font-size: 12.5px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.model-row-meta { font-size: 11px; color: var(--ink-muted); white-space: nowrap; }
+.model-row-meta { font-size: 11px; color: var(--ink-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.step-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.step-chip { background: var(--accent-soft); border-color: rgba(245, 158, 11, 0.35); color: var(--accent-hover); }
+.step-chip:hover { background: rgba(245, 158, 11, 0.26); color: var(--ink); }
+.step-chip.live { background: rgba(56, 189, 248, 0.12); border-color: rgba(56, 189, 248, 0.35); color: var(--cyan); }
 
 /* ── Centered modals ─────────────────────────────────────────────────────── */
 .modal-backdrop {
@@ -101,8 +125,9 @@
 .modal-title { font-size: 15px; font-weight: 600; }
 
 /* ── Add a model ─────────────────────────────────────────────────────────── */
-.add-model { width: 640px; max-width: 94vw; }
+.add-model-card { width: 640px; max-width: 94vw; }
 .add-model-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; }
+.add-model-body .control-row { display: flex; align-items: center; gap: 6px; }
 .add-model-body .control-row input { flex: 1 1 auto; min-width: 0; }
 .add-model-where { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .add-model-where select { width: auto; max-width: 260px; }
@@ -110,4 +135,5 @@
 .add-model-info.bad { color: #fda4af; line-height: 1.45; }
 .add-model-info .model-row-name { white-space: normal; word-break: break-all; }
 .add-model-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.model-add { align-self: flex-start; margin-top: 4px; }
+.control-hint { font-size: 11.5px; line-height: 1.45; color: var(--ink-muted); }
+.check-row { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--ink-dim); }

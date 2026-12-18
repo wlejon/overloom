@@ -29,7 +29,7 @@ class AddModelDialog {
         this.info = null;
         this.jobId = null;
         this.backdrop.innerHTML = `
-            <div class="modal-card add-model">
+            <div class="modal-card add-model-card">
                 <div class="modal-head">
                     <span class="modal-title">Add a model</span>
                     <button class="btn btn-sm btn-ghost" data-close title="Close (Esc)">Close</button>
@@ -46,7 +46,7 @@ class AddModelDialog {
                     </div>
                     <div class="control-hint" id="am-hint">A Hugging Face model downloads into the machine's model folder; a folder already on disk is used where it is.</div>
                     <div class="add-model-info" id="am-info"></div>
-                    <div class="hw-card" id="am-progress" style="display:none">
+                    <div class="machine-card" id="am-progress" style="display:none">
                         <div class="critic-row"><span id="am-prog-label"></span><span id="am-prog-pct"></span></div>
                         <div class="vram-bar"><div class="vram-fill" id="am-prog-bar" style="width:0%"></div></div>
                     </div>

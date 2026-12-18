@@ -73,7 +73,7 @@ class OverloomApp {
                 </div>
                 <div id="shelf" class="shelf"></div>
             </main>
-            <div class="modal-backdrop" id="drawer-backdrop"></div>
+            <div class="drawer-backdrop" id="drawer-backdrop"></div>
             <div class="modal-backdrop" id="add-model-backdrop"></div>
             <div id="toasts"></div>
         `;
@@ -94,10 +94,13 @@ class OverloomApp {
         this.addMenu = new AddMenu(host, (bpId, at) => this.addPart(bpId, at));
         this.computeDrawer = new ComputeDrawer(q('#drawer-backdrop'), {
             onRefresh: async () => { await this.hub.refreshTopology(); this._modelsChanged(); },
-            onProvisionModel: async (nodeId, id) => {
-                try { await this.hub.provisionModel(nodeId, id); this._modelsChanged(); } catch (e) { this.toast(`Download failed: ${e.message}`, { kind: 'bad' }); }
-            },
             onAddModel: (opts) => this.addModelDialog.open(opts || {}),
+            // A model's step, picked in the drawer: onto the canvas, where the view is.
+            onAddStep: (bpId) => {
+                this.computeDrawer.close();
+                const r = this.canvas.host.getBoundingClientRect();
+                this.addPart(bpId, this.canvas.toCanvas(r.left + r.width / 2 - 150, r.top + r.height / 3));
+            },
             onUnlinkModel: async (nodeId, p) => { try { await this.hub.unlinkModel(nodeId, p); this._modelsChanged(); } catch (e) { this.toast(e.message, { kind: 'bad' }); } },
         });
         this.addModelDialog = new AddModelDialog(q('#add-model-backdrop'), { hub: this.hub, onChanged: () => this._modelsChanged() });

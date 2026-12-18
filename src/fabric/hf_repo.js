@@ -342,6 +342,15 @@ function classify(files, modelIndex, config) {
     if (config && Array.isArray(config.architectures) && config.architectures.some((a) => /ForCausalLM|ForConditionalGeneration/.test(a))) {
         return { modality: 'text', family: 'llm', supported: true, label: `Language model (${config.architectures[0]})`, note: '' };
     }
+    // Helpers whose kind their config says, though no step reads them yet: what they do.
+    const type = String((config && config.model_type) || '');
+    const types = config ? JSON.stringify(config).match(/"model_type":\s*"([^"]+)"/g) || [] : [];
+    const kindOf = (re) => re.test(type) || types.some((t) => re.test(t));
+    const helper = (family, label) => ({ modality: 'data', family, supported: false, label, note: 'No step reads this kind of model yet.' });
+    if (kindOf(/\bclip\b|"clip"/)) return helper('clip-encoder', 'Pictures and words compared (CLIP)');
+    if (kindOf(/owlv2|owlvit/)) return helper('owlv2', 'Finds things named in words (OWLv2)');
+    if (kindOf(/sam2/)) return helper('sam2', 'Cuts out what is pointed at (SAM 2)');
+    if (config && Array.isArray(config.sources) && config.samplerate) return helper('demucs', `Splits a song into ${config.sources.join(', ')} (Demucs)`);
     if (!has(/\.(safetensors|gguf)$/i)) {
         return {
             modality: 'data', family: 'generic', supported: false, label: 'Unknown model',

@@ -28,7 +28,7 @@ Run the same app as a headless server on any machine with a GPU:
 bro-server --grant declared ./overloom -- --host 0.0.0.0 --port 7740 --token your-secret
 ```
 
-In the windowed app, click the status pill at the top right to open **Servers & Models**, enter `host:7740` and the token, and click **Connect**. Servers you add are remembered and reconnect on their own at launch and after a dropped connection. A server's models add their steps to the canvas, and a step runs on the machine that has its model.
+In the windowed app, click the status pill at the top right to open **Servers & Models**, click **+ Add a GPU server**, enter `host:7740` and the token, and click **Connect** (the command to start the server is there to copy). Servers you add are remembered and reconnect on their own at launch and after a dropped connection. A server's models add their steps to the canvas, and a step runs on the machine that has its model.
 
 ## The canvas
 
@@ -55,7 +55,7 @@ A model of one of these architectures needs no Overloom code: put its folder whe
 
 ### Adding a model
 
-**Add a model…** in **Servers & Models** takes a Hugging Face repo (`owner/name`, `owner/name@revision`, or its link) or a model folder, `.gguf` or `.safetensors` on disk. **Check** says what the model is and how much it downloads; **Add** downloads a repo into that machine's model folder (only what bro loads, checked against the Hub's sha256, resumed if cut off) or links a folder where it is. Its steps are in **+ Add** at once, under the model's folder name (searching the name finds them); **Forget** takes them away again. Gated repos need `HF_TOKEN` or a saved `hf auth login` on the machine that downloads.
+**Add a model…** in **Servers & Models** takes a Hugging Face repo (`owner/name`, `owner/name@revision`, or its link) or a model folder, `.gguf` or `.safetensors` on disk. **Check** says what the model is and how much it downloads; **Add** downloads a repo into that machine's model folder (only what bro loads, checked against the Hub's sha256, resumed if cut off) or links a folder where it is. Its steps are in **+ Add** at once, under the model's folder name (searching the name finds them); **Forget** takes them away again. **Servers & Models** lists each machine's models with the steps each gives a flow (click one to put it on the canvas), the models on disk that no step reads yet with what they are, and the ones that can be downloaded. Gated repos need `HF_TOKEN` or a saved `hf auth login` on the machine that downloads.
 
 ![Qwen3 0.6B, a language model added from a folder, answering on the canvas through its own reply step](docs/screenshots/added_model.png)
 

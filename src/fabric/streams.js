@@ -72,6 +72,7 @@ class StreamRunner {
         this.running = false;
         this.ticks = 0;
         this.tickMs = 0;
+        this.stepMs = new Map(); // nodeId -> ms a tick, smoothed
         this.startedAt = 0;
     }
 
@@ -235,8 +236,11 @@ class StreamRunner {
                 }
             }
             let out;
+            const s0 = Date.now();
             try {
                 out = this.handles.get(id).tick({ inputs, params: node.params || {}, now: t0, time, rendering, changed });
+                // Each step's own time a tick (smoothed): what makes a live flow slow says so.
+                this.stepMs.set(id, (this.stepMs.get(id) || 0) * 0.9 + (Date.now() - s0) * 0.1);
             } catch (err) {
                 this.stop();
                 this.host.onError(err, id);

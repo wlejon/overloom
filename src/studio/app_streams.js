@@ -9,11 +9,19 @@
 const { StreamRunner } = require('../fabric/streams.js');
 const { FlowGraph } = require('../ir/graph.js');
 const { createDefaultRegistry } = require('../models/registry.js');
+const { addModelBlueprints } = require('../models/arch/index.js');
 
 const streams = {
     /** The blueprints themselves in the page, where live parts open (the hub's are descriptors). */
+    // With this machine's models' steps too: a model's live step (one that listens to a live
+    // sound) opens in the page like any live part.
     pageBlueprints() {
         if (!this._pageBlueprints) this._pageBlueprints = createDefaultRegistry();
+        const local = this.hub.catalogs.get('local') || null;
+        if (local && this._pageModels !== local) {
+            this._pageModels = local;
+            addModelBlueprints(this._pageBlueprints, local, null);
+        }
         return this._pageBlueprints;
     },
 
@@ -22,6 +30,7 @@ const streams = {
     isStreaming() { return Boolean(this.streamRunner && this.streamRunner.running); },
 
     _streamRunner() {
+        this.pageBlueprints(); // the models found since the last start
         if (this.streamRunner) return this.streamRunner;
         this.streamRunner = new StreamRunner({
             registry: this.pageBlueprints(),

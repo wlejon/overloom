@@ -317,8 +317,11 @@ function classify(files, modelIndex, config) {
         return { modality: 'music', family: 'yue2', supported: true, label: 'Music model (YuE2)', note: '' };
     }
     if (/YuE2VAE/.test(arch)) {
-        return { modality: 'data', family: 'yue2-vae', supported: false, label: 'YuE2 audio codec',
-            note: 'YuE2 music decodes through it; it is not run on its own.' };
+        return { modality: 'data', family: 'yue2-vae', supported: true, label: 'YuE2 audio codec',
+            note: 'YuE2 songs are sung through it; on its own it encodes a sound.' };
+    }
+    if (/Parakeet/.test(arch)) {
+        return { modality: 'text', family: 'asr', supported: true, label: `Speech recognition (${config.architectures[0]})`, note: '' };
     }
     if (config && (config.tts_model_type || /tts/i.test(String(config.model_type || '')))) {
         const isQwen = Boolean(config.tts_model_type);

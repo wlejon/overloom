@@ -22,6 +22,7 @@ const ADAPTERS = [
     require('./qwen_tts.js'),
     require('./lm.js'),
     require('./triposplat.js'),
+    require('./parakeet.js'),
 ];
 
 function archOf(entry) {
@@ -50,6 +51,7 @@ function portOf(p) {
     const port = { name: p.name, label: p.label || p.name, modality, optional: true };
     if (p.space) port.space = p.space;
     if (p.doc) port.doc = p.doc;
+    if (p.stream) port.stream = true;
     return port;
 }
 

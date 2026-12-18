@@ -1,124 +1,13 @@
-// Overloom Blueprints — live steps that combine: captions from live sound (a speech
-// recognition model in the loop), words drawn onto a live picture, one picture laid over
-// another, and two sounds mixed. Stream steps (fabric/streams.js), run in the page.
+// Overloom Blueprints — live steps that combine: words drawn onto a live picture, one
+// picture laid over another, and two sounds mixed. Stream steps (fabric/streams.js), run
+// in the page.
 
 'use strict';
 
 const { createMediaValue } = require('../../ir/types.js');
 const { frameValue } = require('./live_video.js');
 
-const textValue = (text) => createMediaValue('text', { text, live: true });
 const textOf = (v) => (v == null ? '' : typeof v === 'string' ? v : v.payload && typeof v.payload.text === 'string' ? v.payload.text : '');
-
-// ── Live Captions ────────────────────────────────────────────────────────────
-
-/** The last `seconds` of a sound, as a ring of samples. */
-class Ring {
-    constructor(n) { this.buf = new Float32Array(n); this.at = 0; this.filled = 0; }
-    push(s) {
-        const n = this.buf.length;
-        for (let i = s.length > n ? s.length - n : 0; i < s.length; i++) {
-            this.buf[this.at] = s[i];
-            this.at = (this.at + 1) % n;
-        }
-        this.filled = Math.min(n, this.filled + s.length);
-    }
-    last() {
-        const n = this.buf.length, k = this.filled, out = new Float32Array(k);
-        for (let i = 0; i < k; i++) out[i] = this.buf[(this.at - k + i + n) % n];
-        return out;
-    }
-}
-
-function rms(s) {
-    let e = 0;
-    for (let i = 0; i < s.length; i++) e += s[i] * s[i];
-    return s.length ? Math.sqrt(e / s.length) : 0;
-}
-
-const loadAsync = (fn, ...args) => new Promise((resolve, reject) => {
-    fn(...args, { onReady: resolve, onError: (m) => reject(new Error(String(m))) });
-});
-
-// A loaded model and its tokenizer, kept for the page's life: rewiring a live flow
-// restarts it, and a restart must not load the model again.
-const speechModels = new Map();
-function speechModel(dir) {
-    if (!speechModels.has(dir)) {
-        const p = Promise.all([
-            loadAsync(bro.stt.loadParakeet, dir),
-            loadAsync(bro.stt.loadParakeetTokenizer, `${dir}/tokenizer.json`),
-        ]);
-        p.catch(() => speechModels.delete(dir));
-        speechModels.set(dir, p);
-    }
-    return speechModels.get(dir);
-}
-// One decode at a time per model (bro.stt), across restarts.
-const decoding = new Set();
-
-const CAPTIONS_BLUEPRINT = {
-    id: 'live.captions',
-    version: '1',
-    title: 'Live Captions',
-    category: 'Live',
-    kind: 'stream',
-    modality: 'text',
-    description: 'What is being said in live sound, as words, by a speech recognition model on the GPU.',
-    inputs: [{ name: 'audio', label: 'Sound', modality: 'audio' }],
-    outputs: [{ name: 'text', label: 'Words', modality: 'text', stream: true }],
-    params: [
-        { key: 'model', label: 'Speech Model', type: 'model', familyFilter: 'asr', default: 'parakeet/0.6b-v3' },
-        { key: 'seconds', label: 'Hears the last (s)', type: 'range', min: 2, max: 15, step: 0.5, default: 6, hint: 'How much sound each caption is heard from.' },
-        { key: 'every', label: 'Every (s)', type: 'range', min: 0.3, max: 3, step: 0.1, default: 0.8 },
-        { key: 'quiet', label: 'Quiet below', type: 'range', min: 0, max: 0.05, step: 0.001, default: 0.004, hint: 'Sound softer than this is silence: the caption clears.' },
-    ],
-    async open({ params, modelPath }) {
-        if (typeof bro === 'undefined' || !bro.stt || typeof bro.stt.loadParakeet !== 'function') {
-            throw new Error('This machine has no speech recognition (bro.stt).');
-        }
-        const id = String(params.model || '');
-        const dir = modelPath(id);
-        if (!dir) throw new Error(`The speech model '${id}' is not installed on this machine: choose one in Live Captions' settings.`);
-        const [model, tok] = await speechModel(dir);
-        // lastIn: a wire holds its last value between chunks; only a new one is new sound.
-        let ring = null, rate = 0, lastAt = 0, text = null, failed = null, closed = false, lastIn = null;
-        return {
-            tick({ inputs, params: p, now }) {
-                if (failed) throw failed;
-                const a = inputs.audio;
-                const samples = a && a !== lastIn && a.payload && a.payload.samples;
-                lastIn = a;
-                if (samples && samples.length) {
-                    const r = a.payload.sampleRate || 48000;
-                    const want = Math.round(r * Number(p.seconds || 6));
-                    if (!ring || rate !== r || ring.buf.length !== want) { ring = new Ring(want); rate = r; }
-                    ring.push(samples);
-                }
-                let out = null;
-                if (text !== null) { out = { text: textValue(text) }; text = null; }
-                // Half a second heard, at least, before the first decode.
-                if (!ring || ring.filled < rate / 2 || decoding.has(model) || now - lastAt < Number(p.every || 0.8) * 1000) return out;
-                lastAt = now;
-                const heard = ring.last();
-                if (rms(heard.subarray(Math.max(0, heard.length - rate))) < Number(p.quiet ?? 0.004)) return out || { text: textValue('') };
-                decoding.add(model);
-                try {
-                    bro.stt.transcribe(model, { samples: heard, sampleRate: rate }, {
-                        onDone: (res, info) => {
-                            decoding.delete(model);
-                            if (closed) return;
-                            if (info && info.error) { failed = new Error(`Live Captions: ${info.error}`); return; }
-                            if (res && res.tokenIds) text = tok.decode(res.tokenIds).trim();
-                        },
-                    });
-                } catch (err) { decoding.delete(model); failed = err; }
-                return out;
-            },
-            close() { closed = true; },
-        };
-    },
-};
 
 // ── Words on a picture ───────────────────────────────────────────────────────
 
@@ -370,4 +259,4 @@ const MIX_SOUND_BLUEPRINT = {
     },
 };
 
-module.exports = { CAPTIONS_BLUEPRINT, TEXT_ON_PICTURE_BLUEPRINT, LAYER_BLUEPRINT, MIX_SOUND_BLUEPRINT, textOf, OVER_BK, outBuffer };
+module.exports = { TEXT_ON_PICTURE_BLUEPRINT, LAYER_BLUEPRINT, MIX_SOUND_BLUEPRINT, textOf, OVER_BK, outBuffer };

@@ -48,6 +48,7 @@ A model's steps come from the model. Overloom reads its folder (its config files
 | YuE2 | **style** (style words as YuE2 reads them, to blend), **score** (the ABC score it would sing), **song** (a whole song, from style words or a blend, about as long as asked); the YuE2 VAE gives **encode** |
 | Qwen3-TTS | **speak** (its speakers and languages, read from its config); Base checkpoints give **voice of** a clip |
 | Language models (GGUF or safetensors) | **reply** |
+| Parakeet | **hear** (a sound to words), **listen** (live sound to words as they come) |
 | TripoSplat | **to 3D** from a picture |
 
 A model of one of these architectures needs no Overloom code: put its folder where Overloom looks and its steps appear. A model's control pack (directions, dials and voices found in the model, from the Hugging Face dataset `wlejon/bro-controls`; format in `packs/README.md`) adds its controls to its steps as inputs.
@@ -67,7 +68,7 @@ Overloom finds models in `OVERLOOM_MODELS_DIR`, `bro`'s model directories and it
   - Script, Collect, Pick, Mix, Weighted Sum, Mint Direction, Saved Vector.
 
 ![A radio: two YuE2 styles on a pad, YuE2's song step, a Queue with a Skip button, and Speakers](docs/screenshots/radio.png)
-- **Pictures**: GPU Grade, Edges, Resize, Upscale & Sharpen, Mask Field, Mask from Picture, Composite, Live Look, Picture in Picture, Words on Picture, Live Captions, Motion Clip.
+- **Pictures**: GPU Grade, Edges, Resize, Upscale & Sharpen, Mask Field, Mask from Picture, Composite, Live Look, Picture in Picture, Words on Picture, Motion Clip.
 - **Sound**: Echo & Warmth, Live Sound Effect, Mix Sound, Join Audio.
 - **Out**: Speakers, Recording, Play Timeline, Render Video.
 - **Measure**: Picture Meter, Vector Match, Visual Critic.
@@ -83,6 +84,10 @@ A step that ran once per item shows each item on its node as a row of its own: w
 ### Live
 
 A flow with a live part streams when you press **Run**, until **Stop**. Each live node shows what passes through it as it passes. A live part's settings apply on its next tick; a part that is not live, wired into a live one, is made again when edited; rewiring restarts the stream. A picture stays on the GPU from capture to the screen. If a part fails (no camera, a locked screen) the stream stops and the node says why.
+
+A model with a live step is a live part like any other: Parakeet's **listen** hears the last few seconds of a sound and gives words as they come, here written over the Screen and passed through Live Look, while the same sound plays through a Live Sound Effect.
+
+![A Recording heard live by Parakeet, its words on the Screen through Live Look, the sound through a Live Sound Effect to Speakers](docs/screenshots/live.png)
 
 ### Video editing
 

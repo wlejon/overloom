@@ -1,0 +1,125 @@
+// Overloom — YuE2 (bro.music): a song from words and a style, made in stages. Its steps
+// are its own: "score" writes the ABC score it will follow; "song" sings it (or plans
+// its own) to 48 kHz stereo through the YuE2 VAE, giving the score and latents too. The
+// VAE folder is a model of its own, with "decode" (latents -> sound) and "encode".
+
+'use strict';
+
+const { createMediaValue } = require('../../ir/types.js');
+const { loadCached, soundValue } = require('./util.js');
+
+const RATE = 48000;
+
+function vaeDirOf(store) {
+    if (!store) return null;
+    if (store.installed) for (const m of store.installed.values()) if (m.family === 'yue2-vae') return m.path;
+    return store.find('yue2-vae');
+}
+
+function loadYue(ctx, entry) {
+    if (typeof bro === 'undefined' || !bro.music || typeof bro.music.loadYuE2 !== 'function') throw new Error('bro.music is not available on this machine');
+    return loadCached(ctx, `yue2:${entry.path}`, 7 * 1024 ** 3, entry.name || entry.id, () => bro.music.loadYuE2(entry.path, { arWeights: 'int8' }));
+}
+
+function loadVae(ctx, dir) {
+    if (!dir) throw new Error('YuE2 sings through its VAE (a yue2-vae folder), which is not on this machine.');
+    return loadCached(ctx, `yue2vae:${dir}`, 1024 ** 3, 'yue2-vae', () => bro.music.loadVae(dir));
+}
+
+/** Run one of YuE2's stages as a promise, with its progress on the step. */
+function stage(ctx, fn, opts) {
+    return new Promise((resolve, reject) => {
+        const job = fn(Object.assign({}, opts, {
+            onProgress: (p) => { ctx.emitProgress(p.done, p.total || 1, p.stage); },
+            onDone: (r, info) => {
+                if (info && info.cancelled) reject(Object.assign(new Error('Cancelled'), { cancelled: true }));
+                else if (info && info.error) reject(new Error(info.error));
+                else resolve(r);
+            },
+        }));
+        const poll = () => { try { ctx.checkCancelled(); } catch (e) { if (job && job.cancel) job.cancel(); return; } setTimeout(poll, 100); };
+        setTimeout(poll, 100);
+    });
+}
+
+const SONG_INPUTS = [
+    { name: 'style', label: 'Style', type: 'text', long: true, default: 'indie folk, warm acoustic guitar, female vocal, 92 bpm',
+        doc: 'Genre, instruments, voice, tempo.' },
+    { name: 'lyrics', label: 'Words', type: 'text', long: true, default: '', doc: 'Sections like [verse] / [chorus]. Empty: no words.' },
+    { name: 'seed', label: 'Seed', type: 'number', min: 0, max: 2147483647, step: 1, default: 1 },
+];
+
+function planned(v) {
+    return { style: String(v.style || ''), lyrics: String(v.lyrics || ''), seed: Math.floor(v.seed || 0) >>> 0, cot: 'full' };
+}
+
+function planarAudio(audio) {
+    const frames = audio.frames || (audio.samples.length / 2);
+    const ch = audio.channels || 2;
+    const out = [];
+    for (let c = 0; c < ch; c++) out.push(audio.samples.subarray(c * frames, (c + 1) * frames));
+    return out;
+}
+
+function yueSteps(entry, store) {
+    return [
+        {
+            key: 'score', title: 'score', doc: 'The ABC score YuE2 writes before singing: edit it, then sing it.',
+            inputs: SONG_INPUTS,
+            outputs: [{ name: 'score', label: 'Score', type: 'text' }],
+            bytes: 7 * 1024 ** 3,
+            run: async (ctx, v) => {
+                const yue = loadYue(ctx, entry);
+                const r = await stage(ctx, (o) => yue.plan(o), planned(v));
+                return { score: createMediaValue('text', { text: r.plan.abc }) };
+            },
+        },
+        {
+            key: 'song', title: 'song', doc: 'A whole song: the style and words, sung to a score it writes (or the one wired in).',
+            inputs: [...SONG_INPUTS,
+                { name: 'score', label: 'Score', type: 'text', doc: 'An ABC score to sing (skips writing one).' }],
+            outputs: [
+                { name: 'sound', label: 'Song', type: 'audio' },
+                { name: 'score', label: 'Score', type: 'text' },
+            ],
+            bytes: 8 * 1024 ** 3,
+            run: async (ctx, v) => {
+                const yue = loadYue(ctx, entry);
+                const vae = loadVae(ctx, vaeDirOf(ctx.store));
+                const opts = Object.assign(planned(v), { vae });
+                const score = v.score && v.score.payload ? String(v.score.payload.text || '') : '';
+                if (score) opts.abc = score;
+                let abc = score;
+                if (!score) opts.onAbc = (t) => { abc += t; };
+                const r = await stage(ctx, (o) => yue.generate(o), opts);
+                if (!r.audio) throw new Error('YuE2 gave no sound.');
+                return {
+                    sound: soundValue(planarAudio(r.audio), r.audio.sampleRate || RATE, { tag: opts.style }),
+                    score: createMediaValue('text', { text: (r.plan && r.plan.abc) || abc }),
+                };
+            },
+        },
+    ];
+}
+
+function vaeSteps(entry) {
+    return [{
+        key: 'encode', title: 'encode', doc: 'A sound as YuE2 latents (25 frames a second, 64 numbers each).',
+        inputs: [{ name: 'sound', label: 'Sound', type: 'audio' }],
+        outputs: [{ name: 'latents', label: 'Latents', type: 'latent', space: 'yue2' }],
+        run: (ctx, v) => {
+            const s = v.sound && v.sound.payload;
+            if (!s || !s.samples) throw new Error('Wire a sound in.');
+            const vae = loadCached(ctx, `yue2vae-full:${entry.path}`, 1024 ** 3, 'yue2-vae', () => bro.music.loadVae(entry.path));
+            const r = vae.encode({ samples: s.samples, channels: 1, sampleRate: s.sampleRate || RATE });
+            return { latents: createMediaValue('latent', r, { space: 'yue2' }) };
+        },
+    }];
+}
+
+module.exports = {
+    id: 'yue2',
+    version: '1',
+    matches: (e) => e.family === 'yue2' || e.family === 'yue2-vae',
+    steps: (e, store) => (e.family === 'yue2' ? yueSteps(e, store) : vaeSteps(e)),
+};

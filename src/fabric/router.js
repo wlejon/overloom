@@ -178,7 +178,9 @@ class HardwareRouter {
 
         const preferLocal = blueprint && (blueprint.preferLocal === true || blueprint.kind === 'deterministic');
         const heavyAi = blueprint && blueprint.kind === 'model';
-        const reqModelKey = (irNode.params && irNode.params.model) ? String(irNode.params.model) : '';
+        // A model's own step names its model; an older part names it in a setting.
+        const reqModelKey = blueprint && blueprint.model && blueprint.model.id ? String(blueprint.model.id)
+            : (irNode.params && irNode.params.model) ? String(irNode.params.model) : '';
         const estBytes = (blueprint && blueprint.estimatedVramBytes) || 0;
         const upstreamNodeIds = Array.isArray(ctx.upstreamNodeIds) ? ctx.upstreamNodeIds : [];
         const anyNodeHasModel = Boolean(reqModelKey && online.some((n) => n.installedModels && n.installedModels.has(reqModelKey)));

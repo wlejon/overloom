@@ -1,12 +1,9 @@
-// Overloom Blueprints — vectors: points in a model's own space, made, mixed and
-// handed to the model that understands them.
+// Overloom Blueprints — a sound file, and vectors: points in a model's own space (a
+// voice, a style), mixed and handed to the model that understands them.
 //   audio.load_file      a sound file as audio (bro.ear.load: wav, flac, mp3, ogg, opus)
-//   vector.voice_of_clip the x-vector of the voice speaking in a clip (Qwen3-TTS Base's speaker encoder)
-//   vector.voice         a voice from the qwen-tts voice map, with emotion and masculine/feminine
 //   vector.mix           a point between two vectors
 //   vector.sum           a weighted sum: add a direction, subtract one, scale
-//   vector.pad           four corners and a puck: their bilinear blend (a Stage widget)
-//   vector.map           landmarks on a plane and spots among them: the nearby landmarks' blend (a Stage widget)
+//   vector.pad           four corners and a puck: their bilinear blend (a surface)
 //
 // A vector's space says what its numbers mean (ir/types.js createVector); the
 // ops keep their inputs' space and refuse to mix two different ones.
@@ -15,8 +12,6 @@
 
 const fs = require('fs');
 const { createMediaValue, createVector, vectorValues, blendedRowNorms } = require('../../ir/types.js');
-const { openPack, installPack } = require('../packs.js');
-const { designedVoice, loadQwenTts, XVECTOR_SPACE } = require('../families/qwen_tts.js');
 
 function peaksOf(samples, bins = 128) {
     const size = Math.max(1, Math.floor(samples.length / bins));
@@ -51,60 +46,6 @@ const LOAD_AUDIO_BLUEPRINT = {
                 script: '', model: '',
             }, { sampleRate: clip.sampleRate, channels: 1, durationSec: clip.duration }),
         };
-    },
-};
-
-const VOICE_OF_CLIP_BLUEPRINT = {
-    id: 'vector.voice_of_clip',
-    version: '1.0.0',
-    title: 'Voice of a Clip',
-    category: 'Vectors',
-    kind: 'model',
-    modality: 'vector',
-    modelFilter: 'audio',
-    estimatedVramBytes: 4.2 * 1024 * 1024 * 1024,
-    description: 'The voice speaking in a clip, as a Qwen3-TTS x-vector (its Base checkpoint\'s speaker encoder).',
-    inputs: [{ name: 'clip', label: 'Speech', modality: 'audio' }],
-    outputs: [{ name: 'voice', label: 'Voice', modality: 'vector', space: XVECTOR_SPACE }],
-    params: [{ key: 'model', label: 'Voice Model', type: 'model', modalityFilter: 'audio', default: '0.6B-Base',
-        hint: 'A Qwen3-TTS Base checkpoint: only it carries the speaker encoder.' }],
-    async run(ctx) {
-        const clip = ctx.inputs.clip && ctx.inputs.clip.payload;
-        if (!clip || !clip.samples) throw new Error('Connect a clip of someone speaking.');
-        const qwen = loadQwenTts(ctx, String(ctx.params.model || ''));
-        if (typeof qwen.embedSpeaker !== 'function') {
-            throw new Error(`${ctx.params.model} has no speaker encoder; pick a Qwen3-TTS Base checkpoint.`);
-        }
-        ctx.checkCancelled();
-        const x = qwen.embedSpeaker(clip.samples, clip.sampleRate || ctx.inputs.clip.sampleRate || 24000);
-        return { voice: createVector(XVECTOR_SPACE, x, { label: 'voice of a clip' }) };
-    },
-};
-
-const VOICE_BLUEPRINT = {
-    id: 'vector.voice',
-    version: '1.0.0',
-    title: 'Designed Voice',
-    category: 'Vectors',
-    kind: 'deterministic',
-    modality: 'vector',
-    modelFilter: 'audio',
-    description: 'A voice from the Qwen3-TTS voice map: a real speaker or a blend of them, with emotion and masculine/feminine.',
-    inputs: [],
-    outputs: [{ name: 'voice', label: 'Voice', modality: 'vector', space: XVECTOR_SPACE }],
-    params: [
-        { key: 'model', label: 'Voice Model', type: 'model', modalityFilter: 'audio', default: '0.6B-Base' },
-        { key: 'controls', label: 'Voice', type: 'controls', modelParam: 'model', only: ['voice', 'emotion', 'mascFem'], default: {} },
-    ],
-    async run(ctx) {
-        if (!ctx.store) throw new Error('Designed Voice needs the machine\'s model store.');
-        let pack = openPack(ctx.store, 'qwen-tts');
-        if (!pack) {
-            await installPack(ctx.store, 'qwen-tts');
-            pack = openPack(ctx.store, 'qwen-tts');
-        }
-        const x = designedVoice(pack, ctx.params.controls);
-        return { voice: createVector(XVECTOR_SPACE, x, { label: 'designed voice' }) };
     },
 };
 
@@ -198,67 +139,6 @@ const PAD_BLUEPRINT = {
     },
 };
 
-// The map: landmarks placed on a plane, and spots put down on it. Each spot
-// takes the landmarks near it (a Gaussian of distance, mapReach wide: half the
-// usual gap between neighbours, so a spot on a landmark is mostly that one);
-// the spots count alike. What it shows is what it computes (mapWeights).
-
-/** How far a spot reaches among landmarks `xy`: half their median nearest-neighbour gap. */
-function mapReach(xy) {
-    if (xy.length < 2) return 0.09;
-    const gaps = xy.map(([x, y], i) => Math.min(...xy.filter((_, j) => j !== i).map(([u, v]) => Math.hypot(u - x, v - y)))).sort((a, b) => a - b);
-    return Math.max(0.015, Math.min(0.09, 0.5 * gaps[gaps.length >> 1]));
-}
-
-/** Each landmark's share at `spots` ([{x, y}], 0..1, y down) over landmark positions `xy`. */
-function mapWeights(xy, spots, reach = mapReach(xy)) {
-    const w = new Array(xy.length).fill(0);
-    const list = (spots || []).filter((s) => s && Number.isFinite(s.x) && Number.isFinite(s.y));
-    if (!list.length) return w;
-    for (const s of list) {
-        const k = xy.map(([x, y]) => Math.exp(-((x - s.x) ** 2 + (y - s.y) ** 2) / (2 * reach * reach)));
-        let total = k.reduce((a, b) => a + b, 0);
-        if (total < 1e-12) {
-            // Far from every landmark: the nearest one alone.
-            let best = 0;
-            xy.forEach(([x, y], i) => { if ((x - s.x) ** 2 + (y - s.y) ** 2 < (xy[best][0] - s.x) ** 2 + (xy[best][1] - s.y) ** 2) best = i; });
-            k.fill(0); k[best] = 1; total = 1;
-        }
-        for (let i = 0; i < w.length; i++) w[i] += k[i] / total / list.length;
-    }
-    return w;
-}
-
-const MAP_BLUEPRINT = {
-    id: 'vector.map',
-    version: '1.0.0',
-    title: 'Map',
-    category: 'Vectors',
-    kind: 'deterministic',
-    preferLocal: true,
-    modality: 'vector',
-    description: 'Landmarks on a plane (a Style Atlas) and spots you put down among them: the blend of the landmarks near the spots.',
-    inputs: [{ name: 'landmarks', label: 'Landmarks', modality: 'data' }],
-    outputs: [{ name: 'vector', label: 'Blend', modality: 'vector' }],
-    params: [{ key: 'spots', label: 'Spots', type: 'map', input: 'landmarks', default: [{ x: 0.5, y: 0.5 }], max: 4 }],
-    async run(ctx) {
-        const lm = ctx.inputs.landmarks && ctx.inputs.landmarks.payload;
-        if (!lm || lm.kind !== 'landmarks' || !Array.isArray(lm.xy)) throw new Error('Wire landmarks (a Style Atlas) into the map.');
-        const w = mapWeights(lm.xy, ctx.params.spots);
-        const used = w.map((v, i) => i).filter((i) => w[i] > 1e-4);
-        if (!used.length) throw new Error('Put a spot on the map.');
-        const dim = lm.vectors[used[0]].length;
-        const out = new Float32Array(dim);
-        for (const i of used) { const v = lm.vectors[i]; for (let j = 0; j < dim; j++) out[j] += w[i] * v[j]; }
-        const rowNorms = Array.isArray(lm.rowNorms)
-            ? lm.rowNorms[used[0]].map((_, r) => used.reduce((s, i) => s + w[i] * lm.rowNorms[i][r], 0) / used.reduce((s, i) => s + w[i], 0))
-            : null;
-        const label = used.filter((i) => w[i] >= 0.05).sort((a, b) => w[b] - w[a]).slice(0, 3)
-            .map((i) => `${lm.names[i]} ${Math.round(w[i] * 100)}%`).join(' · ');
-        return { vector: createVector(lm.space || '*', out, { label, rowNorms }) };
-    },
-};
-
 const SUM_BLUEPRINT = {
     id: 'vector.sum',
     version: '1.0.0',
@@ -292,13 +172,8 @@ const SUM_BLUEPRINT = {
 
 module.exports = {
     LOAD_AUDIO_BLUEPRINT,
-    VOICE_OF_CLIP_BLUEPRINT,
-    VOICE_BLUEPRINT,
     MIX_BLUEPRINT,
     SUM_BLUEPRINT,
     PAD_BLUEPRINT,
     padWeights,
-    MAP_BLUEPRINT,
-    mapWeights,
-    mapReach,
 };

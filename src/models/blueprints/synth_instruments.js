@@ -83,34 +83,20 @@ fn k_grade(
     dst[x, y] = vec4<f32>(pow(r, invG), pow(gr, invG), pow(b, invG), p.w);
 }`;
 
-// 1. Prompt / Text Blueprint
+// Words: text typed on the node, handed to whatever reads words.
 const TEXT_PROMPT_BLUEPRINT = {
     id: 'text.prompt',
-    version: '1.0.0',
-    title: 'Prompt & Direction',
-    category: 'Text',
+    version: '2',
+    title: 'Words',
     kind: 'deterministic',
     preferLocal: true,
     modality: 'text',
-    description: 'Structured creative direction: subject, lighting, mood, and negative guidance.',
+    description: 'Words you type, for whatever reads words.',
     inputs: [],
-    outputs: [
-        { name: 'text', label: 'Prompt', modality: 'text' },
-        { name: 'meta', label: 'Metadata', modality: 'data' },
-    ],
-    params: [
-        { key: 'text', label: 'Prompt', type: 'textarea', default: 'minimalist architectural courtyard bathed in warm afternoon sunlight, concrete and cedar, dramatic shadows, 35mm film' },
-        { key: 'negative', label: 'Avoid', type: 'text', default: 'blurry, low contrast, watermark' },
-        { key: 'style', label: 'Style Suffix', type: 'select', options: ['none', 'cinematic 35mm', 'architectural studio', 'editorial macro', 'isometric clay'], default: 'none' },
-    ],
+    outputs: [{ name: 'text', label: 'Words', modality: 'text' }],
+    params: [{ key: 'text', label: 'Words', type: 'textarea', default: '' }],
     async run(ctx) {
-        const base = String(ctx.params.text || '').trim();
-        const style = ctx.params.style && ctx.params.style !== 'none' ? `, ${ctx.params.style}` : '';
-        const full = base + style;
-        return {
-            text: createMediaValue('text', { text: full, negative: String(ctx.params.negative || '') }),
-            meta: createMediaValue('data', { charCount: full.length, style: ctx.params.style || 'none' }),
-        };
+        return { text: createMediaValue('text', { text: String(ctx.params.text || '') }) };
     },
 };
 

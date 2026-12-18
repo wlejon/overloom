@@ -11,7 +11,8 @@ const path = require('path');
 const { sha256Hex } = require('../src/ir/hash.js');
 const { startOverloomServer } = require('../src/fabric/remote_server.js');
 const { FabricHub } = require('../src/fabric/transport.js');
-const { createStarterFlow } = require('../src/models/registry.js');
+const { FlowGraph } = require('../src/ir/graph.js');
+const { proceduralFlow } = require('./procedural_flow.js');
 
 async function main() {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'overloom-remote-test-'));
@@ -100,7 +101,7 @@ async function main() {
 
         // 7. Hybrid Local + Remote execution:
         //    Pin Procedural Field + 3D Camera to REMOTE server, keep Composite + GPU Grade LOCAL!
-        const g = createStarterFlow('multimodal-studio');
+        const g = proceduralFlow();
         g.setNodeParam('field_1', 'width', 256);
         g.setNodeParam('field_1', 'height', 256);
         g.setNodePlacement('field_1', { mode: 'pin', nodeId: remoteId, deviceIndex: 0 });
@@ -116,17 +117,15 @@ async function main() {
         assert(res.results.critic_1 && res.results.critic_1.report.payload.score > 0.3, 'hybrid critic evaluated');
         console.log(`[ok] Hybrid Local+Remote execution passed (${res.metrics.totalElapsedMs}ms)`);
 
-        // 8. Hybrid Modern SOTA Image Model (remote Sana 600M -> local GPU Grade)
-        //    Simulates a thin client (e.g. Windows without local weights) connected to a GPU server.
+        // 8. A model on the server, by its own step (remote Sana 600M -> local GPU Grade):
+        //    a thin client without the weights, connected to a GPU server that has them.
         const remoteCat = hub.catalogs.get(remoteId) || [];
-        if (remoteCat.some((m) => m.id === 'sana-600m' && m.installed)) {
-            const gImg = createStarterFlow('create-image');
-            gImg.setNodeParam('gen_1', 'model', 'sana-600m');
-            gImg.setNodeParam('gen_1', 'resolution', '512x512');
-            gImg.setNodeParam('gen_1', 'steps', 8);
-            gImg.setNodeParam('gen_1', 'seed', 42);
-            // Simulate local node having NO installed models so router auto-routes gen_1 to remote
-            // and grade_1 to local!
+        if (remoteCat.some((m) => m.id === 'sana-600m' && m.installed) && hub.blueprints.has('model:sana-600m:picture')) {
+            const gImg = new FlowGraph({ name: 'remote picture' });
+            gImg.addNode({ id: 'gen_1', blueprint: 'model:sana-600m:picture', params: { prompt: 'a lighthouse at dawn', size: '512x512', steps: 8, seed: 42 } });
+            gImg.addNode({ id: 'grade_1', blueprint: 'image.gpu_grade', params: { exposure: 0.05 } });
+            gImg.addEdge({ fromNode: 'gen_1', fromPort: 'image', toNode: 'grade_1', toPort: 'image' });
+            // The local node has no models: the router sends gen_1 to the server, grade_1 stays here.
             hub.router.setInstalledModels('local', []);
             gImg.setNodePlacement('gen_1', { mode: 'auto', nodeId: null, deviceIndex: null });
             gImg.setNodePlacement('grade_1', { mode: 'pin', nodeId: 'local', deviceIndex: 0 });
@@ -152,17 +151,16 @@ async function main() {
             console.log('[skip] sana-600m not installed on test host');
         }
 
-        // 9. Remote Qwen3-TTS Neural Speech Synthesis
-        const ttsModel = remoteCat.find((m) => m.installed && m.id === 'qwen3-tts-0.6b-customvoice')
-            || remoteCat.find((m) => m.installed && m.id === 'qwen3-tts-1.7b-voicedesign');
-        if (ttsModel) {
-            const gTts = createStarterFlow('voice-speech');
-            gTts.setNodeParam('tts_1', 'model', ttsModel.id);
-            gTts.setNodeParam('tts_1', 'script', 'Overloom audio fabric online.');
+        // 9. A speech model on the server, by its own step: whichever one the server has.
+        const speakStep = [...hub.blueprints.keys()].find((id) => /^model:.*:speak$/.test(id) && remoteCat.some((m) => m.installed && id === `model:${m.id}:speak`));
+        if (speakStep) {
+            const ttsModel = { id: speakStep.split(':')[1] };
+            const gTts = new FlowGraph({ name: 'remote speech' });
+            gTts.addNode({ id: 'tts_1', blueprint: speakStep, params: { text: 'Overloom audio fabric online.' } });
             gTts.setNodePlacement('tts_1', { mode: 'pin', nodeId: remoteId, deviceIndex: 0 });
             const ttsRes = await hub.runFlow(gTts);
             assert(!ttsRes.cancelled, 'remote Qwen3-TTS completed');
-            const aud = ttsRes.results.tts_1 && ttsRes.results.tts_1.audio;
+            const aud = ttsRes.results.tts_1 && ttsRes.results.tts_1.sound;
             assert(aud && aud.payload && aud.payload.samples && aud.payload.samples.length > 4000, 'remote Qwen3-TTS returned valid PCM audio');
             console.log(`[ok] Remote ${ttsModel.id} synthesized ${aud.payload.samples.length} samples @ ${aud.payload.sampleRate}Hz (${ttsRes.metrics.totalElapsedMs}ms)`);
         } else {

@@ -12,6 +12,7 @@ const { FlowExecutor } = require('./executor.js');
 const { createDefaultRegistry } = require('../models/registry.js');
 const { encodeSplatCloud } = require('../ir/splat_cloud.js');
 const { handleModelCall } = require('./model_rpc.js');
+const { addModelBlueprints } = require('../models/arch/index.js');
 const { SessionHost } = require('./sessions.js');
 
 function bytesToBase64(u8) {
@@ -203,6 +204,8 @@ function startOverloomServer(options = {}) {
                 if (!token || (params && params.token === token)) {
                     authed = true;
                     const hw = probeLocalHardware(nodeId, label);
+                    const catalog = store.scanInstalled();
+                    addModelBlueprints(registry, catalog, store);
                     sendJson(ws, {
                         kind: 'response',
                         reqId,
@@ -212,7 +215,7 @@ function startOverloomServer(options = {}) {
                             nodeId,
                             hardware: hw,
                             cache: weightCache.summary(),
-                            catalog: store.scanInstalled(),
+                            catalog,
                             blueprints: registry.describeAll(),
                         },
                     });
@@ -244,7 +247,7 @@ function startOverloomServer(options = {}) {
                 }
 
                 const modelResult = await handleModelCall(store, method, params,
-                    (event) => sendJson(ws, { kind: 'event', event }), nodeId);
+                    (event) => sendJson(ws, { kind: 'event', event }), nodeId, registry);
                 const sessionResult = modelResult === undefined ? await sessions.call(method, params) : undefined;
                 if (sessionResult !== undefined) {
                     sendJson(ws, { kind: 'response', reqId, ok: true, result: sessionResult });

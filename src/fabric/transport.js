@@ -193,7 +193,7 @@ class DirectLocalTransport {
                 blueprints: this.registry.describeAll(),
             };
         }
-        const modelResult = await handleModelCall(this.store, method, params, (e) => this._emit(e), 'local');
+        const modelResult = await handleModelCall(this.store, method, params, (e) => this._emit(e), 'local', this.registry);
         if (modelResult !== undefined) return modelResult;
         const sessionResult = await this.sessions.call(method, params);
         if (sessionResult !== undefined) return sessionResult;
@@ -420,7 +420,7 @@ class FabricHub {
         // known only in the main realm; the Worker is told them.
         const broDirs = typeof bro !== 'undefined' && bro.models && Array.isArray(bro.models.dirs) ? bro.models.dirs : [];
         const scan = await this.local.call('scanModels', { extraDirs: broDirs });
-        this._ingestCatalog('local', scan.catalog || []);
+        this._ingestCatalog('local', scan.catalog || [], scan.blueprints);
         return {
             nodes: this.router.listNodes(),
             blueprints: Array.from(this.blueprints.values()),
@@ -428,7 +428,9 @@ class FabricHub {
         };
     }
 
-    _ingestCatalog(nodeId, catalog) {
+    _ingestCatalog(nodeId, catalog, blueprints = null) {
+        // A machine's models come with their steps (models/arch).
+        if (Array.isArray(blueprints)) for (const bp of blueprints) this.blueprints.set(bp.id, bp);
         const list = Array.isArray(catalog) ? catalog : [];
         this.catalogs.set(nodeId, list);
         this.router.setInstalledModels(nodeId, list.filter((m) => m && m.installed).map((m) => m.id));
@@ -495,14 +497,14 @@ class FabricHub {
 
     async scanModels(nodeId = 'local') {
         const res = await this.getTransport(nodeId).call('scanModels');
-        this._ingestCatalog(nodeId, res.catalog || []);
+        this._ingestCatalog(nodeId, res.catalog || [], res.blueprints);
         return res;
     }
 
     /** Install a catalog model (by id) on `nodeId`; progress arrives as 'model:progress' events with `jobId`. */
     async provisionModel(nodeId, modelIdOrSpec, opts = {}) {
         const res = await this.getTransport(nodeId).call('provisionModel', { modelIdOrSpec, jobId: opts.jobId });
-        if (Array.isArray(res.catalog)) this._ingestCatalog(nodeId, res.catalog);
+        if (Array.isArray(res.catalog)) this._ingestCatalog(nodeId, res.catalog, res.blueprints);
         return res;
     }
 
@@ -545,7 +547,7 @@ class FabricHub {
     /** Download (or link) a model on `nodeId`. */
     async addModel(nodeId, source, opts = {}) {
         const res = await this.getTransport(nodeId).call('addModel', { source, jobId: opts.jobId, folder: opts.folder });
-        if (Array.isArray(res.catalog)) this._ingestCatalog(nodeId, res.catalog);
+        if (Array.isArray(res.catalog)) this._ingestCatalog(nodeId, res.catalog, res.blueprints);
         return res;
     }
 
@@ -555,7 +557,7 @@ class FabricHub {
 
     async unlinkModel(nodeId, p) {
         const res = await this.getTransport(nodeId).call('unlinkModel', { path: p });
-        if (Array.isArray(res.catalog)) this._ingestCatalog(nodeId, res.catalog);
+        if (Array.isArray(res.catalog)) this._ingestCatalog(nodeId, res.catalog, res.blueprints);
         return res;
     }
 

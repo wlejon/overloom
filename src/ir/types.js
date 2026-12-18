@@ -9,6 +9,7 @@ const MODALITIES = Object.freeze({
     audio:     { id: 'audio',     label: 'Audio',     badge: 'AUD', color: '#34d399' },
     scene3d:   { id: 'scene3d',   label: 'Scene 3D',  badge: '3D',  color: '#f59e0b' },
     text:      { id: 'text',      label: 'Text',      badge: 'TXT', color: '#94a3b8' },
+    number:    { id: 'number',    label: 'Number',    badge: 'NUM', color: '#e2e8f0' },
     latent:    { id: 'latent',    label: 'Latent',    badge: 'LAT', color: '#fb7185' },
     condition: { id: 'condition', label: 'Condition', badge: 'CND', color: '#f472b6' },
     mask:      { id: 'mask',      label: 'Mask',      badge: 'MSK', color: '#e2e8f0' },

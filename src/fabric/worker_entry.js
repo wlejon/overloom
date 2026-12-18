@@ -92,7 +92,7 @@ self.onmessage = async (ev) => {
             return;
         }
 
-        const modelResult = await handleModelCall(store, method, params, sendEvent, 'local');
+        const modelResult = await handleModelCall(store, method, params, sendEvent, 'local', registry);
         if (modelResult !== undefined) {
             sendResponse(reqId, modelResult);
             return;

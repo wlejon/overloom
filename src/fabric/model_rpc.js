@@ -9,9 +9,13 @@
 //   unlinkModel   { path }                  -> { catalog }
 //   provisionModel { modelIdOrSpec, jobId? } (a catalog id) -> { provisioned, catalog }
 //   describeControls { model }              -> { pack, variant } its control pack (models/packs.js)
-//   soundsLike    { samples, sampleRate, asked? } -> the styles CLAP hears in music (models/sounds_like.js)
+//
+// Given the machine's registry, every answer with a catalog also carries `blueprints`: the
+// steps of the models now on the machine (models/arch).
 
 'use strict';
+
+const { addModelBlueprints } = require('../models/arch/index.js');
 
 const jobs = new Map(); // jobId -> AbortController
 
@@ -19,7 +23,17 @@ const jobs = new Map(); // jobId -> AbortController
  * Answer `method` from `store`, or return undefined when it is not a model call.
  * `emit(event)` sends an event to the caller.
  */
-async function handleModelCall(store, method, params, emit, nodeId) {
+async function handleModelCall(store, method, params, emit, nodeId, registry = null) {
+    const res = await modelCall(store, method, params, emit, nodeId);
+    // A changed list of models is a changed list of model steps (models/arch).
+    if (registry && res && Array.isArray(res.catalog)) {
+        addModelBlueprints(registry, res.catalog, store);
+        res.blueprints = registry.describeAll().filter((bp) => bp.id.startsWith('model:'));
+    }
+    return res;
+}
+
+async function modelCall(store, method, params, emit, nodeId) {
     params = params || {};
     const progress = (jobId) => (p) => emit({ type: 'model:progress', nodeId, jobId, progress: p });
     const run = async (jobId, fn) => {
@@ -65,8 +79,6 @@ async function handleModelCall(store, method, params, emit, nodeId) {
         return { catalog: store.listCatalog() };
     case 'describeControls':
         return require('../models/packs.js').describeControlsFor(store, String(params.model || ''));
-    case 'soundsLike':
-        return require('../models/sounds_like.js').soundsLike(store, params);
     default:
         return undefined;
     }

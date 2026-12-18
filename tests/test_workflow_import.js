@@ -1,5 +1,5 @@
 // Overloom Verification — reading ComfyUI workflows (src/ir/adapters/workflow_import.js):
-// each file in tests/workflows becomes our own steps, wired as the work needs.
+// each file in tests/workflows becomes the steps of the models here, wired as the work needs.
 // Run: bro-headless --grant declared . tests/test_workflow_import.js
 
 'use strict';
@@ -14,6 +14,17 @@ const MODELS = [
     { id: 'sana-600m', family: 'sana' }, { id: 'controlnet-canny', family: 'controlnet' },
     { id: 'lcm-lora-sdv1-5', family: 'lora' },
 ];
+// The steps these models bring (models/arch), as the machine describes them: what each takes.
+const COMMON = ['prompt', 'size', 'steps', 'guidance', 'seed'];
+const takes = (id, names) => ({ id: `model:${id}:picture`, inputs: [...COMMON, ...names].map((name) => ({ name })) });
+const BLUEPRINTS = [
+    takes('sd15', ['negative', 'start', 'strength', 'mask', 'guide', 'loras']),
+    takes('flux-schnell', ['start', 'strength']),
+    takes('qwen-image-2.1', ['negative', 'start']),
+    takes('sana-600m', ['negative']),
+    { id: 'model:controlnet-canny:guide', inputs: [{ name: 'picture' }, { name: 'strength' }, { name: 'until' }] },
+    { id: 'model:lcm-lora-sdv1-5:lora', inputs: [{ name: 'with' }, { name: 'strength' }] },
+];
 const dir = path.resolve('tests/workflows');
 let failures = 0;
 const check = (cond, msg) => { if (cond) console.log(`  [ok] ${msg}`); else { failures++; console.error(`  [FAIL] ${msg}`); } };
@@ -21,47 +32,50 @@ const check = (cond, msg) => { if (cond) console.log(`  [ok] ${msg}`); else { fa
 function load(file) {
     const json = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
     if (!isWorkflow(json)) throw new Error(`${file} is not read as a workflow`);
-    return importWorkflow(json, { models: MODELS, imageDir: dir, name: file });
+    return importWorkflow(json, { models: MODELS, blueprints: BLUEPRINTS, imageDir: dir, name: file });
 }
-const steps = (r, bp) => [...r.graph.nodes.values()].filter((n) => n.blueprint === bp);
+const steps = (r, bp) => [...r.graph.nodes.values()].filter((n) => (bp instanceof RegExp ? bp.test(n.blueprint) : n.blueprint === bp));
+const gens = (r) => steps(r, /^model:.*:picture$/);
+const modelOf = (n) => n.blueprint.split(':')[1];
 const wired = (r, from, to, port) => [...r.graph.edges.values()].some((e) => e.fromNode === from.id && e.toNode === to.id && e.toPort === port);
 
 const expect = {
     'txt2img_sd15.json': (r) => {
-        const [g] = steps(r, 'image.generate');
-        check(g && g.params.model === 'sd15' && g.params.resolution === '512x512' && g.params.steps === 20 && g.params.guidance === 8, 'one generator: sd15, 512, 20 steps, guidance 8');
+        const [g] = gens(r);
+        check(g && modelOf(g) === 'sd15' && g.params.size === '512x512' && g.params.steps === 20 && g.params.guidance === 8, 'SD 1.5\'s own step: 512, 20 steps, guidance 8');
         check(/glass bottle/.test(g.params.prompt) && g.params.negative === 'text, watermark', 'its words and what to avoid');
-        check(r.graph.stage.primaryNodeId === g.id, 'the Stage shows it');
+        check(r.graph.stage.primaryNodeId === g.id, 'it is what the flow makes');
     },
     'img2img_sd15.json': (r) => {
-        const [g] = steps(r, 'image.generate'), [l] = steps(r, 'image.load_file');
-        check(l && /start\.png$/.test(l.params.path) && wired(r, l, g, 'referenceImage') && g.params.strength === 0.6, 'starts from the loaded picture at strength 0.6');
+        const [g] = gens(r), [l] = steps(r, 'image.load_file');
+        check(l && /start\.png$/.test(l.params.path) && wired(r, l, g, 'start') && g.params.strength === 0.6, 'starts from the loaded picture at strength 0.6');
     },
     'inpaint_sd15_ui.json': (r) => {
-        const [g] = steps(r, 'image.generate'), [l] = steps(r, 'image.load_file'), [m] = steps(r, 'mask.from_picture');
+        const [g] = gens(r), [l] = steps(r, 'image.load_file'), [m] = steps(r, 'mask.from_picture');
         check(steps(r, 'image.load_file').length === 1, 'the picture is loaded once for both its uses');
-        check(wired(r, l, g, 'referenceImage') && wired(r, m, g, 'mask') && m.params.channel === 'alpha' && m.params.invert === true, 'repaints where the picture is clear (its alpha, inverted)');
+        check(wired(r, l, g, 'start') && wired(r, m, g, 'mask') && m.params.channel === 'alpha' && m.params.invert === true, 'repaints where the picture is clear (its alpha, inverted)');
         check(g.params.strength === 1 && g.params.steps === 30, 'a full repaint, 30 steps');
     },
     'lora_sd15.json': (r) => {
-        const [g] = steps(r, 'image.generate');
-        const loras = steps(r, 'model.lora_stack');
-        check(loras.length === 2 && loras[0].params.path === 'lcm-lora-sdv1-5' && loras[0].params.strength === 1, 'two LoRAs, the first found here');
-        check(wired(r, loras[0], loras[1], 'chain') && wired(r, loras[1], g, 'lora'), 'chained into the generator in order');
-        check(g.params.resolution === '512x768', 'its size');
+        const [g] = gens(r);
+        const loras = steps(r, /:lora$/);
+        check(loras.length === 1 && loras[0].blueprint === 'model:lcm-lora-sdv1-5:lora' && loras[0].params.strength === 1, 'the LoRA here, as its own step');
+        check(r.notes.some((n) => /not on this machine/.test(n)), 'the one not here is said to be missing');
+        check(wired(r, loras[0], g, 'loras'), 'wired into the model\'s LoRAs');
+        check(g.params.size === '512x768', 'its size');
     },
     'controlnet_canny_ui.json': (r) => {
-        const [g] = steps(r, 'image.generate'), [e] = steps(r, 'image.edges'), [l] = steps(r, 'image.load_file');
-        check(wired(r, l, e, 'image') && wired(r, e, g, 'guide'), 'picture -> edges -> the guide');
-        check(g.params.guideModel === 'controlnet-canny' && g.params.guideScale === 0.9 && g.params.guideEnd === 0.8, 'canny ControlNet at 0.9, held to 80%');
+        const [g] = gens(r), [e] = steps(r, 'image.edges'), [l] = steps(r, 'image.load_file'), [cn] = steps(r, 'model:controlnet-canny:guide');
+        check(cn && wired(r, l, e, 'image') && wired(r, e, cn, 'picture') && wired(r, cn, g, 'guide'), 'picture -> edges -> the ControlNet\'s step -> the model');
+        check(cn.params.strength === 0.9 && cn.params.until === 0.8, 'at 0.9, held to 80%');
         check(e.params.low === 102 && e.params.high === 204, 'the edge thresholds, on our 0-255 scale');
     },
     'hires_fix.json': (r) => {
-        const gens = steps(r, 'image.generate'), [rz] = steps(r, 'image.resize');
-        check(gens.length === 2 && rz && rz.params.scale === 1.5, 'two passes with an upscale between');
-        const second = gens.find((g) => g.params.strength === 0.5);
-        check(second && wired(r, rz, second, 'referenceImage') && second.params.resolution === '768x768', 'the second starts from the upscaled first at 0.5, at 768');
-        check(r.graph.stage.primaryNodeId === second.id, 'the Stage shows the finer pass');
+        const gs = gens(r), [rz] = steps(r, 'image.resize');
+        check(gs.length === 2 && rz && rz.params.scale === 1.5, 'two passes with an upscale between');
+        const second = gs.find((g) => g.params.strength === 0.5);
+        check(second && wired(r, rz, second, 'start') && second.params.size === '768x768', 'the second starts from the upscaled first at 0.5, at 768');
+        check(r.graph.stage.primaryNodeId === second.id, 'the finer pass is what the flow makes');
     },
     'upscale_model.json': (r) => {
         const rs = steps(r, 'image.resize');
@@ -69,28 +83,28 @@ const expect = {
         check(r.notes.some((n) => /UltraSharp/.test(n)), 'says the upscale model is a plain resize here');
     },
     'sdxl_refiner.json': (r) => {
-        const gens = steps(r, 'image.generate');
-        const refine = gens.find((g) => g.params.strength);
-        check(gens.length === 2 && refine && Math.abs(refine.params.strength - 0.2) < 1e-9, 'the refiner starts from the base at 0.2 (its last 5 of 25 steps)');
-        check(gens.every((g) => g.params.model === 'sd15') && r.notes.some((n) => /SDXL/.test(n)), 'SD 1.5 stands in for SDXL, and says so');
-        check(gens[0].params.resolution === '1024x1024', 'the size kept');
+        const gs = gens(r);
+        const refine = gs.find((g) => g.params.strength);
+        check(gs.length === 2 && refine && Math.abs(refine.params.strength - 0.2) < 1e-9, 'the refiner starts from the base at 0.2 (its last 5 of 25 steps)');
+        check(gs.every((g) => modelOf(g) === 'sd15') && r.notes.some((n) => /SDXL/.test(n)), 'SD 1.5 stands in for SDXL, and says so');
+        check(gs[0].params.size === '1024x1024', 'the size kept');
     },
     'flux_schnell_ui.json': (r) => {
-        const [g] = steps(r, 'image.generate');
-        check(g && g.params.model === 'flux-schnell' && g.params.steps === 4 && g.params.guidance === 3.5 && g.params.seed === 12345, 'FLUX schnell, 4 steps, guidance 3.5, its seed');
-        check(g.params.resolution === '1024x768' && /fox/.test(g.params.prompt), 'its size and words');
+        const [g] = gens(r);
+        check(g && modelOf(g) === 'flux-schnell' && g.params.steps === 4 && g.params.guidance === 3.5 && g.params.seed === 12345, 'FLUX schnell, 4 steps, guidance 3.5, its seed');
+        check(g.params.size === '1024x768' && /fox/.test(g.params.prompt), 'its size and words');
     },
     'flux_dev_checkpoint.json': (r) => {
-        const [g] = steps(r, 'image.generate');
-        check(g && g.params.model === 'flux-schnell' && g.params.guidance === 3.5, 'FLUX dev read as the FLUX here, its guidance from FluxGuidance');
+        const [g] = gens(r);
+        check(g && modelOf(g) === 'flux-schnell' && g.params.guidance === 3.5, 'FLUX dev read as the FLUX here, its guidance from FluxGuidance');
     },
     'qwen_image.json': (r) => {
-        const [g] = steps(r, 'image.generate');
-        check(g && g.params.model === 'qwen-image-2.1' && g.params.resolution === '1328x1328', 'Qwen-Image at 1328');
+        const [g] = gens(r);
+        check(g && modelOf(g) === 'qwen-image-2.1' && g.params.size === '1328x1328', 'Qwen-Image at 1328');
     },
     'sdxl_txt2img.json': (r) => {
-        const [g] = steps(r, 'image.generate');
-        check(g && g.params.model === 'sd15' && g.params.resolution === '832x1216', 'SDXL portrait: SD 1.5 stands in, size kept');
+        const [g] = gens(r);
+        check(g && modelOf(g) === 'sd15' && g.params.size === '832x1216', 'SDXL portrait: SD 1.5 stands in, size kept');
     },
     'wan_image_to_video.json': (r) => {
         check(r.unsupported.includes('WanImageToVideo'), 'image-to-video: said not to be here yet');

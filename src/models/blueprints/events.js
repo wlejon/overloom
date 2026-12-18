@@ -3,8 +3,6 @@
 // far, so a step that reads it once a tick misses none (fabric/streams.js).
 //   event.button   a button (on the Stage, or a key): each press
 //   event.every    every so many seconds
-//   event.keep     on each event, keeps what is wired in (a whole song, or the last
-//                  seconds of a live sound) as a take
 
 'use strict';
 
@@ -91,7 +89,7 @@ const EVERY_BLUEPRINT = {
     },
 };
 
-// The last `seconds` of a live sound, by its chunks.
+// The last `seconds` of a live sound, by its chunks (what Keep takes from a live output).
 class SoundTail {
     constructor() { this.parts = []; this.n = 0; this.rate = 48000; this.channels = 1; }
     push(p, keepSeconds) {
@@ -120,54 +118,4 @@ class SoundTail {
     }
 }
 
-const KEEP_BLUEPRINT = {
-    id: 'event.keep',
-    version: '1',
-    title: 'Keep',
-    category: 'Events',
-    kind: 'stream',
-    modality: 'audio',
-    description: 'On each event, keeps what is wired in as a take: a whole song as it is, or the last seconds of a live sound.',
-    inputs: [
-        { name: 'what', label: 'What', modality: 'audio' },
-        { name: 'when', label: 'When', modality: 'event' },
-    ],
-    outputs: [{ name: 'event', label: 'Kept', modality: 'event', stream: true }],
-    params: [
-        { key: 'seconds', label: 'Of a live sound, the last (seconds)', type: 'range', min: 5, max: 300, step: 5, default: 30 },
-        { key: 'label', label: 'Name', type: 'text', default: '', hint: 'The takes\' name; empty: what was playing.' },
-    ],
-    open(ctx) {
-        const tail = new SoundTail();
-        const c = counter();
-        let lastWhat = null, seen = 0, name = '';
-        return {
-            tick({ inputs, params }) {
-                const what = inputs.what;
-                const seconds = Math.max(1, Number(params.seconds) || 30);
-                if (what && what !== lastWhat && what.payload && what.payload.live) tail.push(what.payload, Math.max(seconds, 300));
-                if (what && what.payload && what.payload.tag) name = String(what.payload.tag);
-                lastWhat = what;
-                const count = inputs.when && inputs.when.payload ? Number(inputs.when.payload.count) || 0 : 0;
-                if (count <= seen) return c.tick();
-                seen = count;
-                const label = String(params.label || '').trim() || name;
-                if (what && what.payload && !what.payload.live) {
-                    ctx.keep(what, label);
-                } else {
-                    const t = tail.take(seconds);
-                    if (!t) return c.tick();
-                    const [l, r] = t.channels;
-                    const mono = new Float32Array(l.length);
-                    for (let i = 0; i < l.length; i++) mono[i] = r ? 0.5 * (l[i] + r[i]) : l[i];
-                    ctx.keep(createMediaValue('audio', { samples: mono, channels: t.channels, sampleRate: t.sampleRate, tag: label },
-                        { sampleRate: t.sampleRate, channels: t.channels.length, durationSec: l.length / t.sampleRate }), label);
-                }
-                c.fire();
-                return c.tick();
-            },
-        };
-    },
-};
-
-module.exports = { BUTTON_BLUEPRINT, EVERY_BLUEPRINT, KEEP_BLUEPRINT, eventValue, SoundTail };
+module.exports = { BUTTON_BLUEPRINT, EVERY_BLUEPRINT, eventValue, counter, SoundTail };

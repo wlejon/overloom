@@ -6,7 +6,7 @@
 'use strict';
 
 const { createMediaValue } = require('../../ir/types.js');
-const { pictureOf, makeGpuTensorFromRgba8 } = require('./image_generate.js');
+const { pictureOf, makeGpuTensorFromRgba8 } = require('../arch/diffusion.js');
 
 function imageValue(rgba, width, height, modality = 'image') {
     return createMediaValue(modality, { width, height, rgba, tensor: makeGpuTensorFromRgba8(rgba, width, height) }, { width, height });

@@ -1,12 +1,13 @@
 // Overloom IR — reading a ComfyUI workflow file and building the same work out of
 // Overloom's own steps. Nothing of that tool is kept: its nodes are read for what they
 // mean (which model, which words, which picture to start from, how many steps) and the
-// flow is made the way Overloom makes it. Each sampling pass becomes one Image
-// Generator, with the LoRAs, ControlNet guide, starting picture and mask it was given;
-// a pass that starts from another's upscaled result (a second, finer pass) or its
-// leftover noise (a refiner) starts from that picture at the matching strength.
+// flow is made the way Overloom makes it. Each sampling pass becomes the picture step of
+// the image model here that stands for its checkpoint, with each LoRA's own step, a
+// ControlNet's guide step, the starting picture and the mask wired in where that model
+// takes them; a pass that starts from another's upscaled result (a second, finer pass)
+// or its leftover noise (a refiner) starts from that picture at the matching strength.
 //
-// importWorkflow(json, { models: [{ id, family }], imageDir }) ->
+// importWorkflow(json, { models: [{ id, family }], blueprints, imageDir }) ->
 //   { graph, notes: [string], unsupported: [type], counts: { nodes, translated } }
 // Both file shapes are read: the API form ({ id: { class_type, inputs } }) and the
 // editor's saved form ({ nodes: [...], links: [...] }).
@@ -146,8 +147,11 @@ function pickByName(name, models, family) {
 // ── Building the flow ───────────────────────────────────────────────────────
 
 function importWorkflow(json, opts = {}) {
-    const models = opts.models || [];
     const imageDir = opts.imageDir || '';
+    const bps = opts.blueprints || null;
+    const blueprintOf = (id) => (!bps ? null : bps instanceof Map ? bps.get(id) || null : bps.find((b) => b.id === id) || null);
+    // With the machines' steps known, an image model is one that has a picture step.
+    const models = (opts.models || []).filter((m) => !bps || m.family === 'lora' || m.family === 'controlnet' || blueprintOf(`model:${m.id}:picture`));
     const src = normalize(json);
     const notes = [];
     const unsupported = new Set();
@@ -310,42 +314,52 @@ function importWorkflow(json, opts = {}) {
         const prompt = conditioning(posRef, c);
         const negative = negRef ? conditioning(negRef, { controls: [], guidance: null }) : '';
         const size = latentSize(latentRef) || { w: 512, h: 512 };
+        const stepId = `model:${model}:picture`;
+        const bp = blueprintOf(stepId);
+        // What this model's step takes (all of it when the steps are not known here).
+        const has = (name) => !bp || (bp.inputs || []).some((p) => p.name === name);
+        const title = String(mc.name || model).replace(/\.[a-z0-9]+$/i, '');
         const params = {
-            model, prompt, negative,
-            resolution: `${Math.round(size.w / 8) * 8}x${Math.round(size.h / 8) * 8}`,
+            prompt,
+            size: `${Math.round(size.w / 8) * 8}x${Math.round(size.h / 8) * 8}`,
             steps: Math.max(1, Math.round(steps)),
-            guidance: Math.max(1, c.guidance != null ? c.guidance : cfg),
+            guidance: c.guidance != null ? c.guidance : cfg,
             seed: Number(seed) >>> 0,
         };
-        const title = mc.name ? `Generate (${String(mc.name).replace(/\.[a-z0-9]+$/i, '')})` : 'Generate';
-        const gen = add({ blueprint: 'image.generate', title, params }, id);
+        if (negative && has('negative')) params.negative = negative;
+        else if (negative) notes.push(`${title}: ${model} takes no "not this" words; they were left out.`);
+        const gen = add({ blueprint: stepId, params }, id);
         const out = { node: gen.id, port: 'image' };
         made.set(key, out);
         const sname = get(n, 'sampler_name', null);
         if (sname) notes.push(`${title}: ${sname}/${get(n, 'scheduler', '')} sampling → the model's own schedule.`);
 
-        // LoRAs, as a chain of LoRA steps into it.
+        // LoRAs: each LoRA's own step, chained, into the model.
         let prev = null;
         for (const l of mc.loras) {
             const hit = pickByName(l.name, models, 'lora');
-            // One that isn't here keeps its step, empty (it passes the chain on) until its file is set.
-            if (!hit) notes.push(`LoRA ${l.name}: not on this machine; its step is left empty until you set its file.`);
-            const s = add({ blueprint: 'model.lora_stack', title: `LoRA ${String(l.name).replace(/\.[a-z0-9]+$/i, '')}`, params: { path: hit ? hit.id : '', strength: l.strength } }, null);
-            if (prev) g.addEdge({ fromNode: prev, fromPort: 'lora', toNode: s.id, toPort: 'chain' });
+            if (!hit) { notes.push(`LoRA ${l.name}: not on this machine; add it, then wire its step in.`); continue; }
+            const s = add({ blueprint: `model:${hit.id}:lora`, params: { strength: l.strength } }, null);
+            if (prev) g.addEdge({ fromNode: prev, fromPort: 'lora', toNode: s.id, toPort: 'with' });
             prev = s.id;
         }
-        if (prev) g.addEdge({ fromNode: prev, fromPort: 'lora', toNode: gen.id, toPort: 'lora' });
+        if (prev && has('loras')) g.addEdge({ fromNode: prev, fromPort: 'lora', toNode: gen.id, toPort: 'loras' });
+        else if (prev) notes.push(`${title}: ${model} takes no LoRAs; their steps are left beside it.`);
 
-        // A ControlNet guide (the first; a pass here reads one).
+        // A ControlNet: its own step reading the picture, guiding the model (the first; a pass here reads one).
         if (c.controls.length) {
             const ctl = c.controls[0];
             if (c.controls.length > 1) notes.push(`${title}: ${c.controls.length} ControlNets; the first guides it.`);
             const netName = String(get(ctl.net, 'control_net_name', ''));
             const hit = pickByName(netName, models, 'controlnet') || models.find((m) => m.family === 'controlnet');
-            if (hit) params.guideModel = hit.id; else notes.push(`ControlNet ${netName}: none here.`);
-            const gp = picture(ctl.image);
-            if (gp) g.addEdge({ fromNode: gp.node, fromPort: gp.port, toNode: gen.id, toPort: 'guide' });
-            Object.assign(gen.params, { guideModel: params.guideModel || 'controlnet-canny', guideScale: ctl.strength, guideEnd: Math.max(0.1, ctl.end) });
+            if (!hit) notes.push(`ControlNet ${netName}: none here.`);
+            else {
+                const cn = add({ blueprint: `model:${hit.id}:guide`, params: { strength: ctl.strength, until: Math.max(0.1, ctl.end) } }, null);
+                const gp = picture(ctl.image);
+                if (gp) g.addEdge({ fromNode: gp.node, fromPort: gp.port, toNode: cn.id, toPort: 'picture' });
+                if (has('guide')) g.addEdge({ fromNode: cn.id, fromPort: 'guide', toNode: gen.id, toPort: 'guide' });
+                else notes.push(`${title}: ${model} follows no ControlNet; its guide step is left beside it.`);
+            }
         }
 
         // Where it starts: nothing (an empty latent), a picture, another pass's result.
@@ -356,7 +370,8 @@ function importWorkflow(json, opts = {}) {
             let maskRef = ln.type === 'VAEEncodeForInpaint' ? ln.inputs.mask : (ln.type === 'SetLatentNoiseMask' ? ln.inputs.mask : null);
             if (maskRef) {
                 const mp = picture(maskRef);
-                if (mp) g.addEdge({ fromNode: mp.node, fromPort: mp.port, toNode: gen.id, toPort: 'mask' });
+                if (mp && has('mask')) g.addEdge({ fromNode: mp.node, fromPort: mp.port, toNode: gen.id, toPort: 'mask' });
+                else if (mp) notes.push(`${title}: ${model} repaints no masked part; the mask is left beside it.`);
                 if (ln.type === 'VAEEncodeForInpaint') strength = 1;
             }
             if (n.type === 'KSamplerAdvanced') {
@@ -368,10 +383,10 @@ function importWorkflow(json, opts = {}) {
             const end = Number(get(n, 'end_at_step', 10000)), total = Number(get(n, 'steps', steps));
             if (end < total && !start) notes.push(`${title}: stops at step ${end} of ${total} for the pass after it, which here starts from its picture.`);
         }
-        if (start) {
-            g.addEdge({ fromNode: start.node, fromPort: start.port, toNode: gen.id, toPort: 'referenceImage' });
-            gen.params.strength = Math.round(Math.min(1, strength) * 100) / 100;
-        }
+        if (start && has('start')) {
+            g.addEdge({ fromNode: start.node, fromPort: start.port, toNode: gen.id, toPort: 'start' });
+            if (has('strength')) gen.params.strength = Math.round(Math.min(1, strength) * 100) / 100;
+        } else if (start) notes.push(`${title}: ${model} starts from no picture; it makes its own.`);
         return out;
     }
 

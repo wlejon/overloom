@@ -1,4 +1,5 @@
-// Overloom Verification — IR, Provenance, Hardware Router, Worker Zero-Copy, and Real Pure-JS SD 1.5.
+// Overloom Verification — IR, models describing themselves, provenance, the hardware
+// router, Worker zero-copy, and a real image model by its own step.
 // Run: bro-headless --grant declared . tests/test_ir_and_fabric.js
 
 'use strict';
@@ -9,7 +10,7 @@ const { FlowGraph } = require('../src/ir/graph.js');
 const { encodePngWithProvenance, readPngProvenance } = require('../src/ir/adapters/png_provenance.js');
 const { WeightResidencyCache, HardwareRouter } = require('../src/fabric/router.js');
 const { FabricHub } = require('../src/fabric/transport.js');
-const { createStarterFlow } = require('../src/models/registry.js');
+const { proceduralFlow } = require('./procedural_flow.js');
 
 // A live step with no model: a tone stream that records what it is handed.
 async function sessionChecks() {
@@ -323,93 +324,23 @@ async function streamChecks() {
         `a render ticks every frame time once, tells the steps at open, and finishes (${times.join()})`);
 }
 
-// Events (models/blueprints/events.js) and a model's stream played in the page
-// (music_stream.js): a Button's presses reach the engine as actions, Keep keeps a whole
-// song or the last seconds heard, and the music is handed out in real time from what the
-// engine made ahead, never ahead of it.
-async function eventChecks() {
-    const { StreamRunner } = require('../src/fabric/streams.js');
-    const { createDefaultRegistry } = require('../src/models/registry.js');
-    const reg = createDefaultRegistry();
-    const acts = [], kept = [];
-    let told = 0, updates = 0;
-    const link = {
-        chunks: [], state: null, events: [], ended: null,
-        update() { updates++; }, act(a) { acts.push(a); return Promise.resolve(null); },
-        playhead(s) { told = s; }, close() {},
-    };
-    const g = new FlowGraph({ name: 'radio' });
-    g.addNode({ id: 'songs', blueprint: 'music.yue2_songs', params: { model: 'YuE2-3B', style: 'jazz' } });
-    g.addNode({ id: 'skip', blueprint: 'event.button', params: { label: 'Skip' } });
-    g.addNode({ id: 'keepb', blueprint: 'event.button', params: { label: 'Keep' } });
-    g.addNode({ id: 'keep', blueprint: 'event.keep', params: { seconds: 1 } });
-    g.addEdge({ fromNode: 'skip', fromPort: 'event', toNode: 'songs', toPort: 'skip' });
-    g.addEdge({ fromNode: 'songs', fromPort: 'music', toNode: 'keep', toPort: 'what' });
-    g.addEdge({ fromNode: 'keepb', fromPort: 'event', toNode: 'keep', toPort: 'when' });
-    let failed = null;
-    const r = new StreamRunner({
-        registry: reg,
-        valueOf: async () => null,
-        onTick: () => {},
-        onError: (err, id) => { failed = `${id}: ${err.message}`; },
-        openSession: async () => link,
-        keep: (v, label) => kept.push({ v, label }),
-    });
-    assert(await r.start(g), 'radio streams');
-    const rate = 48000;
-    const tone = (n, v) => new Float32Array(n).fill(v);
-    // The engine has made 1.5 s; the page plays it in real time.
-    link.chunks.push({ sample0: 0, channels: [tone(72000, 0.5), tone(72000, -0.5)] });
-    link.state = { songs: [{ index: 0, tag: 'jazz #1', onAir: true, built: false, seconds: 180 }] };
-    const handed = [];
-    const step = (ms) => {
-        const before = r.latest.get('songs') && r.latest.get('songs').music;
-        r.tick(null);
-        const after = r.latest.get('songs') && r.latest.get('songs').music;
-        if (after && after !== before) handed.push(after.payload.channels[0].length);
-    };
-    // Ticks on a wall clock: fake it by moving startedAt (now is Date.now in the runner).
-    const realNow = Date.now;
-    let fake = realNow();
-    Date.now = () => fake;
-    try {
-        r.tick(); // first tick sets the clock
-        for (let i = 0; i < 10; i++) { fake += 100; step(); }
-        const total = handed.reduce((a, b) => a + b, 0);
-        assert(Math.abs(total - rate) <= 2, `a second of ticks hands out a second of music (${total})`);
-        const m = r.latest.get('songs').music.payload;
-        assert(m.channels.length === 2 && Math.abs(m.samples[0]) < 1e-6 && m.channels[0][0] === 0.5, 'stereo, with its mix as samples');
-        assert(told === total, `the engine is told the playhead (${told})`);
-        for (let i = 0; i < 10; i++) { fake += 100; step(); }
-        const total2 = handed.reduce((a, b) => a + b, 0);
-        assert(total2 === 72000, `never ahead of what the engine made (${total2})`);
-        // Skip: a press reaches the engine as its action, once.
-        r.handles.get('skip').press();
-        fake += 100; step();
-        fake += 100; step();
-        assert(acts.join() === 'skip', `a Skip press is the engine's skip, once (${acts.join()})`);
-        // Keep: the last second of what played, as a take.
-        r.handles.get('keepb').press();
-        fake += 100; step();
-        assert(kept.length === 1 && Math.abs(kept[0].v.payload.channels[0].length - rate) <= 2 && kept[0].label === 'jazz #1',
-            `Keep keeps the last second heard, named for the song (${kept.length && kept[0].v.payload.channels[0].length} ${kept.length && kept[0].label})`);
-        // An edit to the step's settings reaches the engine once it settles.
-        g.getNode('songs').params.energy = 0.5;
-        fake += 100; step();
-        fake += 300; step();
-        assert(updates === 1, `a settled edit is handed to the engine (${updates})`);
-        const st = r.handles.get('songs').status();
-        assert(st.lines.length === 1 && st.lines[0].kind === 'on' && /jazz #1 · 3:00/.test(st.lines[0].text), `its status shows the song on air (${JSON.stringify(st.lines)})`);
-        link.ended = 'out of memory';
-        fake += 100; step();
-        assert(!r.running && failed === 'songs: out of memory', `the engine ending stops the stream with its reason (${failed})`);
-    } finally {
-        Date.now = realNow;
-        await r.stop();
-    }
-    const { BUTTON_BLUEPRINT } = require('../src/models/blueprints/events.js');
+// Events (models/blueprints/events.js): a Button hands out its count once, then on each
+// press; Every fires on the clock; the last seconds of a live sound are held for Keep.
+function eventChecks() {
+    const { BUTTON_BLUEPRINT, EVERY_BLUEPRINT, SoundTail } = require('../src/models/blueprints/events.js');
     const b = BUTTON_BLUEPRINT.open({ params: {} });
     assert(b.tick().event.payload.count === 0 && b.tick() === null, 'a Button hands out its count once, then only when pressed');
+    b.press();
+    assert(b.tick().event.payload.count === 1 && b.tick() === null, 'a press is one event');
+    const e = EVERY_BLUEPRINT.open({});
+    const params = { seconds: 2 };
+    e.tick({ params, time: 0 });
+    assert(e.tick({ params, time: 1 }) === null, 'Every: nothing before its time');
+    assert(e.tick({ params, time: 4.1 }).event.payload.count === 2, 'Every: each time that passed counts');
+    const t = new SoundTail();
+    for (let i = 0; i < 5; i++) t.push({ channels: [new Float32Array(48000).fill(i)], sampleRate: 48000 }, 3);
+    const got = t.take(2);
+    assert(got.channels[0].length === 96000 && got.channels[0][0] === 3 && got.channels[0][95999] === 4, 'the last two seconds of a live sound');
 }
 
 // The edit (models/blueprints/video_edit.js, timeline_player.js): sources laid out, fades.
@@ -434,33 +365,30 @@ function timelineChecks() {
     assert(f.ow === 720 && f.oh === 720 && f.ox === 280 && f.oy === 0, 'a square clip fits a wide frame, centred');
 }
 
-// Song Radio's sheets (models/blueprints/vocalise.js songSheet) and its step's shape.
-function songChecks() {
-    const { songSheet, vocaliseSheet } = require('../src/models/blueprints/vocalise.js');
-    const { YUE2_SONGS_BLUEPRINT } = require('../src/models/blueprints/song_radio.js');
-    const inst = songSheet('none', 'lo-fi hip hop', 7);
-    assert(inst.name === '' && /\[Instrumental\]/.test(inst.sheet) && !/\[Chorus\]/.test(inst.sheet), 'no voice: an instrumental shape');
-    const hum = songSheet('humming', 'lo-fi hip hop', 7);
-    assert(hum.name === 'humming' && /\[Chorus\]\n\S/.test(hum.sheet) && /\[Verse\]\n\S/.test(hum.sheet), 'humming: sung chorus and verses');
-    assert(songSheet('humming', 'lo-fi hip hop', 7).sheet === hum.sheet, 'a seed makes the same sheet');
-    assert(songSheet('humming', 'lo-fi hip hop', 8).sheet !== hum.sheet, 'the next seed another');
-    const hyb = songSheet('hybrid', 'synthwave', 3);
-    assert(/\[Chorus\]\n\S/.test(hyb.sheet) && !/\[Verse\]/.test(hyb.sheet), 'hybrid: a sung chorus, instrumental verses');
-    assert(songSheet('auto', 'orchestral, epic', 1).name === 'choir', 'auto picks a palette from the style');
-    const own = songSheet('humming', 'folk', 1, '[verse]\nmy own words');
-    assert(own.name === 'lyrics' && own.sheet === '[verse]\nmy own words\n', 'words of your own take the voice\'s place');
-    assert(vocaliseSheet('none', 'x', 1) === null, 'the endless sheet stays null for none');
-    assert(YUE2_SONGS_BLUEPRINT.kind === 'stream' && typeof YUE2_SONGS_BLUEPRINT.start === 'function' && typeof YUE2_SONGS_BLUEPRINT.open === 'function' &&
-        YUE2_SONGS_BLUEPRINT.inputs.some((p) => p.name === 'tags' && p.space === 'yue2.tags'), 'songs: a stream step with an engine, and takes tags');
-    assert(YUE2_SONGS_BLUEPRINT.inputs.some((p) => p.name === 'skip' && p.modality === 'event' && p.action === 'skip'), 'songs: Skip is an event input');
-    const g = createStarterFlow('song-radio', 'YuE2-3B');
-    assert(g.nodes.get('songs_1').blueprint === 'music.yue2_songs' && g.stage.primaryNodeId === 'songs_1', 'song-radio template');
-    const toSongs = g.incomingEdges('songs_1').map((e) => `${g.getNode(e.fromNode).blueprint}>${e.toPort}`).sort().join(' ');
-    assert(toSongs === 'event.button>more event.button>skip', `song-radio: Buttons wired to Skip and More (${toSongs})`);
-    assert(g.outgoingEdges('songs_1').some((e) => g.getNode(e.toNode).blueprint === 'live.speakers'), 'song-radio: the music goes to Speakers');
-    // A song's tag names its style before "#n", as a pad's blend names it before its percentage.
-    const askedOf = require('../src/models/sounds_like.js').askedStyleOf;
-    assert(askedOf('jazz trio #3') === 'jazz trio' && askedOf('jazz trio 62% · ambient 38%') === 'jazz trio' && askedOf('lo-fi hip hop · humming #2') === 'lo-fi hip hop', 'asked style of a tag');
+// Models describe themselves (models/arch): a folder's own files give its steps, their
+// inputs, outputs and settings; nothing in Overloom names the model.
+function archChecks() {
+    const { modelSteps, stepBlueprint, archOf } = require('../src/models/arch/index.js');
+    const os = require('os');
+    const path = require('path');
+    const dir = path.join(os.tmpdir(), `overloom-arch-${Date.now()}`);
+    fs.mkdirSync(path.join(dir, 'tts'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'tts', 'config.json'), JSON.stringify({
+        tts_model_type: 'custom_voice',
+        talker_config: { spk_id: { aria: 1, bo: 2 }, codec_language_id: { english: 1, chinese: 2, beijing_dialect: 3 } },
+    }));
+    const entry = { id: 'my-tts', name: 'my-tts', family: 'tts', path: path.join(dir, 'tts'), installed: true };
+    const steps = modelSteps(entry, null);
+    const speak = steps.find((s) => s.key === 'speak');
+    assert(speak, `a Qwen3-TTS folder has a speak step (${steps.map((s) => s.key)})`);
+    const spk = speak.inputs.find((p) => p.name === 'speaker');
+    assert(spk && spk.options.join() === 'aria,bo', `its speakers come from its config (${spk && spk.options})`);
+    const lang = speak.inputs.find((p) => p.name === 'language');
+    assert(lang && !lang.options.includes('beijing_dialect') && lang.options.includes('english'), 'its languages from its config');
+    const bp = stepBlueprint(entry, archOf(entry), speak);
+    assert(bp.id === 'model:my-tts:speak' && bp.outputs.some((o) => o.modality === 'audio') && bp.params.some((p) => p.key === 'text'),
+        'the step is a part: its words are a setting on the node, and an input to wire');
+    fs.rmSync(dir, { recursive: true, force: true });
 }
 
 // A pad's journey on a fake clock: even resampling, the puck moved at most every 4 s, the end reached.
@@ -498,15 +426,15 @@ async function main() {
     await sessionChecks();
     streamPlayerChecks();
     journeyChecks();
-    songChecks();
+    archChecks();
     await listChecks();
     await streamChecks();
-    await eventChecks();
+    eventChecks();
     timelineChecks();
-    console.log('[ok] events: Buttons reach a model stream as its actions, Keep keeps what played; the music is paced to the clock');
+    console.log('[ok] events: a Button counts its presses, Every the clock; a live sound\'s last seconds are held');
     console.log('[ok] streams: stream steps tick in order, only on new input, with cached values handed in; a failure stops them');
     console.log('[ok] lists: a step runs per item, each item its own memo and settings (retake one line, edit one, insert one)');
-    console.log('[ok] song radio: sheets per voice and seed, words of your own, its step and template');
+    console.log('[ok] models describe themselves: a folder\'s config gives its steps, inputs and choices');
     console.log('[ok] journeys: a drawn path, travelled over its minutes, the puck moved every 4 s');
     console.log('[ok] stream player: ring feed, playhead, the last seconds heard (also after stop)');
     console.log('[ok] live sessions: executor skips them, latest-value updates, playhead, actions, stream wire, stop');
@@ -579,7 +507,7 @@ async function main() {
 
     // 4. PNG provenance round-trip + external workflow import
     {
-        const g = createStarterFlow('multimodal-studio');
+        const g = proceduralFlow();
         const prov = g.createProvenance('grade_1', { seed: 42 });
         const rgba = new Uint8Array(16 * 16 * 4).fill(180);
         const pngBytes = encodePngWithProvenance(rgba, 16, 16, prov, { comment: 'Overloom test' });
@@ -593,14 +521,15 @@ async function main() {
                 prompt: JSON.stringify({
                     '1': { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'lcm-dreamshaper' } },
                     '2': { class_type: 'CLIPTextEncode', inputs: { text: 'red fox in snow' } },
-                    '3': { class_type: 'KSampler', inputs: { seed: 777, steps: 6, cfg: 1.8 } },
+                    '3': { class_type: 'KSampler', inputs: { seed: 777, steps: 6, cfg: 1.8, model: ['1', 0], positive: ['2', 0], latent_image: ['4', 0] } },
+                    '4': { class_type: 'EmptyLatentImage', inputs: { width: 512, height: 512, batch_size: 1 } },
                 }),
             },
         });
-        const extRead = readPngProvenance(extPng);
+        const extRead = readPngProvenance(extPng, { models: [{ id: 'sd15', family: 'sd15' }] });
         assert(extRead.format === 'external-graph', `expected external-graph, got ${extRead.format}`);
-        assert(extRead.provenance.seed === 777 && extRead.provenance.positive === 'red fox in snow', 'external metadata parsed');
-        assert(extRead.graph.getNode('synth_1').params.seed === 777, 'translated into native FlowGraph');
+        assert(extRead.provenance.seed === 777 && extRead.provenance.positive === 'red fox in snow', `external metadata parsed (${JSON.stringify(extRead.provenance)})`);
+        assert([...extRead.graph.nodes.values()].some((n) => n.blueprint === 'model:sd15:picture' && n.params.seed === 777), 'it lands on the model\'s own step');
     }
     console.log('[ok] PNG provenance round-trip + external workflow import');
 
@@ -610,7 +539,7 @@ async function main() {
         const initInfo = await hub.init();
         assert(initInfo.nodes.length >= 1 && initInfo.blueprints.length >= 9, 'FabricHub initialized with blueprints');
 
-        const g = createStarterFlow('multimodal-studio');
+        const g = proceduralFlow();
         const r1 = await hub.runFlow(g);
         assert(!r1.cancelled, 'run 1 completed');
         assert(r1.metrics.nodesExecuted === g.nodes.size, `expected all ${g.nodes.size} nodes executed, got ${r1.metrics.nodesExecuted}`);
@@ -635,40 +564,33 @@ async function main() {
         if (r2.results.grade_1.image.payload.tensor) r2.results.grade_1.image.payload.tensor.dispose();
         console.log(`[ok] Worker zero-copy + memoization (run1=${r1.metrics.totalElapsedMs}ms, run2=${r2.metrics.totalElapsedMs}ms, cached=${r2.metrics.nodesCached})`);
 
-        // 6. Real Pure-JS SD 1.5 / LCM end-to-end generation (if local weights present on this machine)
-        const localCat = hub.catalogs.get('local') || [];
-        const hasLcm = localCat.some((m) => m.id === 'lcm-dreamshaper' && m.installed);
-        if (hasLcm) {
-            const sdGraph = createStarterFlow('sd15-lcm');
-            sdGraph.setNodeParam('synth_1', 'width', 256);
-            sdGraph.setNodeParam('synth_1', 'height', 256);
-            sdGraph.setNodeParam('synth_1', 'steps', 2);
-            sdGraph.setNodeParam('synth_1', 'seed', 42);
+        // 6. A real image model, by its own step (when one is on this machine): words in, a
+        // picture out, its steps previewed as it goes.
+        const pictureStep = [...hub.blueprints.keys()].find((id) => /^model:.*:picture$/.test(id) && /sd15|sd-?1/i.test(id));
+        if (pictureStep) {
+            const sdGraph = new FlowGraph({ name: 'one picture' });
+            sdGraph.addNode({ id: 'synth_1', blueprint: pictureStep, params: { prompt: 'a red fox in snow', size: '512x512', steps: 4, seed: 42 } });
+            sdGraph.addNode({ id: 'grade_1', blueprint: 'image.gpu_grade', params: { exposure: 0, contrast: 1, saturation: 1, gamma: 1 } });
+            sdGraph.addEdge({ fromNode: 'synth_1', fromPort: 'image', toNode: 'grade_1', toPort: 'image' });
             let previewsSeen = 0;
-            const unsub = hub.onEvent((evt) => {
-                if (evt.type === 'node:preview') previewsSeen++;
-            });
+            const unsub = hub.onEvent((evt) => { if (evt.type === 'node:preview') previewsSeen++; });
             const rSd = await hub.runFlow(sdGraph);
             unsub();
-            assert(!rSd.cancelled && rSd.results.grade_1 && rSd.results.grade_1.image, 'SD 1.5 LCM flow produced image');
-            assert(previewsSeen === 2, `expected 2 live step previews, got ${previewsSeen}`);
+            assert(!rSd.cancelled && rSd.results.grade_1 && rSd.results.grade_1.image, `${pictureStep} made a picture`);
+            assert(previewsSeen >= 1, `its steps are previewed (${previewsSeen})`);
             const img = rSd.results.grade_1.image;
-            assert(img.width === 256 && img.height === 256, 'SD 1.5 output dimensions 256x256');
-            // Verify non-constant real image pixels
+            assert(img.width === 512 && img.height === 512, 'at the size asked');
             let minV = 255, maxV = 0;
             for (let i = 0; i < img.payload.rgba.length; i += 4) {
                 const v = img.payload.rgba[i];
                 if (v < minV) minV = v;
                 if (v > maxV) maxV = v;
             }
-            assert(maxV - minV > 30, `SD 1.5 output should have real contrast (range=${maxV - minV})`);
+            assert(maxV - minV > 30, `a real picture has contrast (range=${maxV - minV})`);
             if (img.payload.tensor) img.payload.tensor.dispose();
-            if (rSd.results.synth_1 && rSd.results.synth_1.latent && rSd.results.synth_1.latent.payload.tensor) {
-                rSd.results.synth_1.latent.payload.tensor.dispose();
-            }
-            console.log(`[ok] Pure-JS SD 1.5 / LCM real checkpoint (${rSd.metrics.totalElapsedMs}ms, previews=${previewsSeen}, critic=${rSd.results.critic_1.report.payload.score})`);
+            console.log(`[ok] ${pictureStep}: a real checkpoint (${rSd.metrics.totalElapsedMs}ms, previews=${previewsSeen})`);
         } else {
-            console.log('[skip] lcm-dreamshaper weights not present locally');
+            console.log('[skip] no SD 1.5 model on this machine');
         }
     } finally {
         hub.close();

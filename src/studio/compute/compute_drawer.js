@@ -246,7 +246,7 @@ class ComputeDrawer {
                     <div style="min-width:0;display:flex;flex-direction:column">
                         <span class="model-row-name">${escapeHtml(m.name || m.id)}</span>
                         <span class="model-row-meta">${[m.bytes ? formatBytes(m.bytes) : '', m.name && m.name !== m.id ? escapeHtml(m.id) : ''].filter(Boolean).join(' · ')}</span>
-                        ${m.installed && m.supported === false ? `<span class="model-row-meta">${escapeHtml(m.label || 'Unknown model')}: no workspace runs it yet</span>` : ''}
+                        ${m.installed && m.supported === false ? `<span class="model-row-meta">${escapeHtml(m.label || 'Unknown model')}: no step reads it yet</span>` : ''}
                     </div>
                 `;
                 row.title = m.path || m.id;

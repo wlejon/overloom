@@ -173,7 +173,7 @@ function makeSinusoidalTimestep(tVal, dim, flipSinToCos = true, downscaleFreqShi
 
 /**
  * Fast linear RGB approximation of SD 1.5 / SDXL 4-channel latent (C=4, H, W) -> RGBA8 preview.
- * Runs in < 0.5 ms so every denoising step streams a crisp live visual preview to the Stage.
+ * Runs in < 0.5 ms, so every denoising step can show a preview.
  */
 function latent4ToPreviewRgba(latentHostF32, H, W) {
     const HW = H * W;

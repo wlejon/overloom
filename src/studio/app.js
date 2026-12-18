@@ -132,6 +132,9 @@ class OverloomApp {
             status: (id) => this.status.get(id) || null,
             action: (node, key) => this.nodeAction(node, key),
             keep: (node, port, value) => this.keep(node, port, value),
+            ranPerItem: (node) => { const bp = this.blueprint(node.blueprint); return Boolean(bp) && !(bp.outputs || []).some((o) => o.modality === 'list' || o.list); },
+            retake: (node, key) => this.retake(node, key),
+            takeOf: (node, key) => this.takeOf(node, key),
             folds: this.folds,
             refold: (id) => this.canvas.refresh(id),
             widget: (node, p, host) => buildSurface(node, p, host, {
@@ -181,6 +184,30 @@ class OverloomApp {
 
     undo() { if (!this.undoStack.length) return; this.redoStack.push(this.graph.toJSON()); this._restore(this.undoStack.pop()); }
     redo() { if (!this.redoStack.length) return; this.undoStack.push(this.graph.toJSON()); this._restore(this.redoStack.pop()); }
+
+    // A step that ran once per item: item `key` made again alone, its seed moved on (the
+    // other items keep theirs and stay cached). Undo goes back to the take before.
+    _seedBase(node) {
+        const bp = this.blueprint(node.blueprint);
+        const p = bp && (bp.params || []).find((x) => x.key === 'seed');
+        return Number(node.params.seed ?? (p && p.default) ?? 0) || 0;
+    }
+
+    takeOf(node, key) {
+        const own = node.itemParams && node.itemParams[key];
+        if (!own || own.seed === undefined) return 0;
+        return Math.max(0, Math.round((Number(own.seed) - this._seedBase(node)) / 1009));
+    }
+
+    retake(node, key) {
+        this._pushUndo();
+        const live = this.graph.getNode(node.id);
+        live.itemParams = live.itemParams || {};
+        const take = this.takeOf(live, key) + 1;
+        live.itemParams[key] = Object.assign({}, live.itemParams[key], { seed: (this._seedBase(live) + take * 1009) % 2147483647 });
+        this.canvas.refresh(live.id);
+        return this.runFlow();
+    }
 
     openAdd(at) {
         const list = [...this.hub.blueprints.values()].filter((bp) => bp.kind !== 'session');
@@ -393,10 +420,42 @@ class OverloomApp {
         return r;
     }
 
+    /**
+     * A PNG dropped on the canvas: one Overloom saved opens the flow that made it; one
+     * ComfyUI saved becomes that workflow on the models here; any other picture enters as
+     * a Picture File part.
+     */
+    openPicture(file, at = null) {
+        const { readPngProvenance } = require('../ir/adapters/png_provenance.js');
+        let r;
+        try {
+            const models = [];
+            for (const n of this.hub.router.listNodes()) for (const m of (this.hub.catalogs.get(n.id) || [])) if (m && m.installed) models.push({ id: m.id, family: m.family });
+            r = readPngProvenance(file, { models, blueprints: this.hub.blueprints, imageDir: path.dirname(file) });
+        } catch (err) { this.toast(err.message, { kind: 'bad' }); return null; }
+        if (r.graph) {
+            this._pushUndo();
+            this.graph = r.graph;
+            this.results = {};
+            this.status.clear();
+            this.render();
+            this.canvas.fit();
+            const said = r.format === 'overloom' ? 'Opened the flow that made' : 'Imported the ComfyUI workflow in';
+            const gaps = r.notes && r.notes.length ? ` ${r.notes.join(' ')}` : '';
+            this.toast(`${said} ${path.basename(file)}.${gaps}`, { kind: 'ok' });
+            return r;
+        }
+        const box = this.canvas.host.getBoundingClientRect();
+        const node = this.addPart('image.load_file', at || this.canvas.toCanvas(box.left + box.width / 2 - 140, box.top + box.height / 3));
+        if (node) this.edit(node, 'path', file);
+        return r;
+    }
+
     _bindDrop() {
         document.addEventListener('drop', (e) => {
             const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
             const p = f && (f.path || f.name);
+            if (p && /\.png$/i.test(p)) { e.preventDefault(); this.openPicture(p); return; }
             if (!p || !/\.json$/i.test(p)) return;
             e.preventDefault();
             try {

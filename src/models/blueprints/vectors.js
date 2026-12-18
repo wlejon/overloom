@@ -113,7 +113,7 @@ const PAD_BLUEPRINT = {
     kind: 'deterministic',
     preferLocal: true,
     modality: 'vector',
-    description: 'Four vectors on the corners of a square and a puck whose position is their blend: drag it on the Stage.',
+    description: 'Four vectors on the corners of a square and a puck whose position is their blend: drag it on the node.',
     inputs: PAD_CORNERS.map((c, i) => ({ name: c.name, label: c.label, modality: 'vector', optional: i >= 2 })),
     outputs: [{ name: 'vector', label: 'Blend', modality: 'vector' }],
     params: [{ key: 'puck', label: 'Puck', type: 'pad', default: { x: 0.5, y: 0.5 }, corners: PAD_CORNERS.map((c) => c.name) }],

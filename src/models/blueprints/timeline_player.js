@@ -170,7 +170,7 @@ const PLAY_TIMELINE_BLUEPRINT = {
     category: 'Video',
     kind: 'stream',
     modality: 'image',
-    description: 'A timeline played: its pictures and sound, live, for effects after it, a look on the Stage, or a render.',
+    description: 'A timeline played: its pictures and sound, live, for live effects after it, or a render.',
     inputs: [{ name: 'timeline', label: 'Timeline', modality: 'timeline' }],
     outputs: [
         { name: 'image', label: 'Picture', modality: 'image', stream: true },

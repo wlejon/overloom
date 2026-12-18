@@ -31,7 +31,8 @@ const keep = {
     /** Keep any value, named `label` (a live part keeping what it heard calls this too). */
     keepValue(value, label) {
         if (!value) return null;
-        const item = { id: `k${Date.now().toString(36)}${this.kept.length}`, label: String(label || 'Kept'), value, at: Date.now() };
+        // The flow as it was when kept: a saved picture reopens the flow that made it.
+        const item = { id: `k${Date.now().toString(36)}${this.kept.length}`, label: String(label || 'Kept'), value, at: Date.now(), flow: this.graph.toJSON() };
         this.kept.push(item);
         this.renderShelf();
         this.toast(`Kept ${item.label}`, { kind: 'ok' });
@@ -88,7 +89,7 @@ const keep = {
                 const { rgbaOf } = require('./canvas/value_view.js');
                 const pic = rgbaOf(v);
                 const { savePngWithProvenance } = require('../ir/adapters/png_provenance.js');
-                savePngWithProvenance(dest, pic.rgba, pic.width, pic.height, { flow: this.graph.toJSON() }, { comment: 'Made with Overloom' });
+                savePngWithProvenance(dest, pic.rgba, pic.width, pic.height, { graph: item.flow || this.graph.toJSON() }, { comment: 'Made with Overloom' });
             } else if (ext === 'wav') {
                 const chans = Array.isArray(p.channels) && p.channels.length ? p.channels : [p.samples];
                 const rate = p.sampleRate || v.sampleRate || 48000;

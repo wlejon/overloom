@@ -7,6 +7,7 @@
 'use strict';
 
 const { StreamRunner } = require('../fabric/streams.js');
+const { FlowGraph } = require('../ir/graph.js');
 const { createDefaultRegistry } = require('../models/registry.js');
 
 const streams = {
@@ -33,6 +34,7 @@ const streams = {
             },
             openSession: (graph, node) => this._openSession(graph, node),
             keep: (value, label) => this.keepValue(value, label),
+            valueAgain: (graph, node, port, n) => this.valueAgain(graph, node, port, n),
         });
         return this.streamRunner;
     },
@@ -66,21 +68,65 @@ const streams = {
     upstreamValue(node, port) {
         const e = this.graph.incomingEdges(node.id).find((x) => x.toPort === port);
         if (!e) return Promise.resolve(null);
-        const from = this.graph.getNode(e.fromNode);
-        const key = `${e.fromNode}.${e.fromPort}:${JSON.stringify(from.params || {})}`;
+        // Keyed by the settings of every step it is made from, not only the last one.
+        const parts = [];
+        const seen = new Set();
+        const walk = (id) => {
+            if (seen.has(id)) return;
+            seen.add(id);
+            const n = this.graph.getNode(id);
+            parts.push(`${id}:${JSON.stringify((n && n.params) || {})}`);
+            for (const x of this.graph.incomingEdges(id)) { parts.push(`${x.fromNode}.${x.fromPort}>${id}.${x.toPort}`); walk(x.fromNode); }
+        };
+        walk(e.fromNode);
+        const key = `${e.fromNode}.${e.fromPort}|${parts.join('|')}`;
         this._upstreamValues = this._upstreamValues || new WeakMap();
         let cache = this._upstreamValues.get(this.graph);
         if (!cache) { cache = new Map(); this._upstreamValues.set(this.graph, cache); }
         if (!cache.has(key)) {
             const p = this.hub.runFlow(this.graph, { targetNodeIds: [e.fromNode] }).then((res) => {
+                // Every step it ran shows what it made, not only the last.
+                for (const [id, made] of Object.entries((res && res.results) || {})) {
+                    if (!made || !this.graph.getNode(id)) continue;
+                    this.results[id] = Object.assign({}, this.results[id], made);
+                    this._refreshSoon(id);
+                }
                 const out = res && res.results && res.results[e.fromNode];
-                if (out) { this.results[e.fromNode] = Object.assign({}, this.results[e.fromNode], out); this._refreshSoon(e.fromNode); }
                 return (out && out[e.fromPort]) || null;
             });
             p.catch(() => cache.delete(key));
             cache.set(key, p);
         }
         return cache.get(key);
+    },
+
+    /**
+     * What is wired into `port` of `node`, made again: the steps making it run on a copy of
+     * the flow with every seed among them moved on by `n` (n = 0: as it is).
+     */
+    valueAgain(graph, node, port, n) {
+        const e = graph.incomingEdges(node.id).find((x) => x.toPort === port);
+        if (!e) return Promise.resolve(null);
+        const g = FlowGraph.fromJSON(graph.toJSON());
+        const seen = new Set();
+        const walk = (id) => {
+            if (seen.has(id)) return;
+            seen.add(id);
+            const s = g.getNode(id);
+            const bp = s && this.blueprint(s.blueprint);
+            const seedParam = bp && (bp.params || []).find((p) => p.key === 'seed');
+            if (seedParam && !g.incomingEdges(id).some((x) => x.toPort === 'seed')) {
+                const base = Number(s.params.seed ?? seedParam.default ?? 0) || 0;
+                s.params.seed = (base + n * 1009) % 2147483647;
+            }
+            for (const x of g.incomingEdges(id)) walk(x.fromNode);
+        };
+        walk(e.fromNode);
+        return this.hub.runFlow(g, { targetNodeIds: [e.fromNode] }).then((res) => {
+            if (res && res.cancelled) throw new Error('Cancelled');
+            const out = res && res.results && res.results[e.fromNode];
+            return (out && out[e.fromPort]) || null;
+        });
     },
 
     // Starting and stopping take turns, in the order asked.
@@ -141,8 +187,7 @@ const streams = {
             for (const port of Object.keys(out)) {
                 if (!stats.freshPorts.has(`${id}.${port}`)) continue;
                 const view = nodeEl && nodeEl.querySelector(`.cout-value[data-port="${port}"]`);
-                if (view && typeof view.__update === 'function') view.__update(out[port]);
-                else inPlace = false;
+                if (!(view && typeof view.__update === 'function' && view.__update(out[port]) !== false)) inPlace = false;
             }
             if (!inPlace) this._refreshSoon(id);
         }
@@ -218,6 +263,7 @@ const streams = {
         if (!this.isStreaming() || !node) return;
         const bp = this.blueprint(node.blueprint);
         if (bp && bp.kind === 'stream') return;
+        this.streamRunner.edited(node.id);
         this.streamRunner.refreshCached().catch((err) => this._onStreamError(err, node.id));
     },
 };

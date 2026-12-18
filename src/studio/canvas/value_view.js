@@ -36,18 +36,56 @@ function rgbaOf(v) {
     return null;
 }
 
+const strips = new Map(); // path -> thumbnail strip (or null), read once
+function clipStrip(file) {
+    if (!file || typeof bro === 'undefined' || !bro.media || typeof bro.media.thumbnails !== 'function') return null;
+    if (!strips.has(file)) {
+        let s = null;
+        try { s = bro.media.thumbnails(file, { count: 5, height: 54 }); } catch (_) { s = null; }
+        if (s && s.data && s.count > 0) {
+            // The frames come one after another, each width × height: laid side by side.
+            const { width: w, height: h, count: n } = s;
+            const per = w * h * 4;
+            const frames = Math.min(n, Math.floor(s.data.length / per));
+            const out = new Uint8ClampedArray(w * frames * h * 4);
+            for (let f = 0; f < frames; f++) {
+                for (let y = 0; y < h; y++) {
+                    out.set(s.data.subarray(f * per + y * w * 4, f * per + (y + 1) * w * 4), (y * w * frames + f * w) * 4);
+                }
+            }
+            strips.set(file, frames ? { data: out, width: w * frames, height: h } : null);
+        } else strips.set(file, null);
+    }
+    return strips.get(file);
+}
+
 function pictureView(v) {
     const wrap = el('div', 'val val-image');
     const c = el('canvas');
     wrap.appendChild(c);
     const meta = el('div', 'val-meta');
     wrap.appendChild(meta);
+    const p = v.payload || {};
+    // A live frame stays on the GPU: shown through a 'kernel' canvas, nothing read back.
+    if (p.gpu) {
+        const w = v.width || p.width, h = v.height || p.height;
+        c.width = w; c.height = h;
+        const ctx = typeof c.getContext === 'function' ? c.getContext('kernel') : null;
+        meta.textContent = `${w} × ${h} live`;
+        const show = (frame) => {
+            const fp = frame.payload || {};
+            if (!fp.gpu || (frame.width || fp.width) !== w || (frame.height || fp.height) !== h) return false;
+            if (ctx) { try { ctx.present(fp.gpu, { format: 'rgba8' }); } catch (_) { return false; } }
+            return true;
+        };
+        show(v);
+        wrap.__update = show;
+        return wrap;
+    }
     const pic = rgbaOf(v);
     if (pic) {
         drawRgbaTo2DCanvas(c, pic.rgba, pic.width, pic.height);
         meta.textContent = `${pic.width} × ${pic.height}`;
-    } else if (v.payload && v.payload.gpu) {
-        meta.textContent = `${v.width || ''} × ${v.height || ''} live`;
     }
     return wrap;
 }
@@ -105,10 +143,14 @@ function soundView(v) {
             drawWave(c, samples, pl.positionSec() / Math.max(1e-3, samples.length / rate));
         }, 100);
     });
-    wrap.__update = (nv) => {
-        const s = (nv.payload && nv.payload.samples) || new Float32Array(0);
-        drawWave(c, s);
-    };
+    // A live sound's next chunk is drawn in place; a whole new sound gets a view of its own.
+    if (p.live) {
+        wrap.__update = (nv) => {
+            if (!nv.payload || !nv.payload.live) return false;
+            drawWave(c, nv.payload.samples || new Float32Array(0));
+            return true;
+        };
+    }
     return wrap;
 }
 
@@ -130,14 +172,47 @@ function numberView(v) {
     return wrap;
 }
 
-function listView(v) {
+// What an item is, in a few words: the line it says, its tag, its words.
+function itemWords(it) {
+    const p = (it && it.payload) || {};
+    return String(p.script || p.tag || p.label || (typeof p.text === 'string' ? p.text : '') || '').replace(/\s+/g, ' ');
+}
+
+/**
+ * A list; with opts.retake(key) (the step ran once per item), each item is a row of its
+ * own with its words and a Retake that makes that item alone again, and opts.takeOf(key)
+ * says which take it is on.
+ */
+function listView(v, opts = {}) {
     const items = (v.payload && v.payload.items) || [];
+    const keys = (v.payload && v.payload.keys) || items.map((_, i) => String(i));
     const wrap = el('div', 'val val-list');
     const head = el('div', 'val-meta', `${items.length} item${items.length === 1 ? '' : 's'}`);
     wrap.appendChild(head);
-    const row = el('div', 'val-list-items');
-    for (const it of items.slice(0, 12)) row.appendChild(valueView(it, { small: true }));
-    wrap.appendChild(row);
+    if (!opts.retake) {
+        const row = el('div', 'val-list-items');
+        for (const it of items.slice(0, 12)) row.appendChild(valueView(it, { small: true }));
+        wrap.appendChild(row);
+        return wrap;
+    }
+    const rows = el('div', 'val-list-rows');
+    items.forEach((it, i) => {
+        const r = el('div', 'val-list-row');
+        r.dataset.key = keys[i];
+        const words = itemWords(it);
+        if (words) r.appendChild(el('div', 'val-list-words', words.length > 80 ? `${words.slice(0, 80)}…` : words));
+        const line = el('div', 'val-list-line');
+        line.appendChild(valueView(it, { small: true }));
+        const take = opts.takeOf ? opts.takeOf(keys[i]) : 0;
+        const again = el('button', 'btn btn-sm val-retake', take ? `Retake · ${take + 1}` : 'Retake');
+        again.title = 'Make this one again with a new seed; the others stay';
+        again.addEventListener('mousedown', (e) => e.stopPropagation());
+        again.addEventListener('click', (e) => { e.stopPropagation(); opts.retake(keys[i]); });
+        line.appendChild(again);
+        r.appendChild(line);
+        rows.appendChild(r);
+    });
+    wrap.appendChild(rows);
     return wrap;
 }
 
@@ -172,9 +247,26 @@ function valueView(v, opts = {}) {
     case 'audio': view = soundView(v); break;
     case 'text': view = textView(v); break;
     case 'number': view = numberView(v); break;
-    case 'list': view = listView(v); break;
+    case 'list': view = listView(v, opts); break;
     case 'vector': view = vectorView(v); break;
     case 'event': view = eventView(v); break;
+    case 'timeline': {
+        const p = v.payload || {};
+        const items = (p.tracks || []).reduce((n, t) => n + (t.items || []).length, 0);
+        view = el('div', 'val val-meta', `${(p.duration || 0).toFixed(1)} s · ${(p.tracks || []).length} track${(p.tracks || []).length === 1 ? '' : 's'} · ${items} item${items === 1 ? '' : 's'} · ${p.width}×${p.height}`);
+        break;
+    }
+    case 'clip': {
+        const p = v.payload || {};
+        const name = String(p.path || p.name || '').split(/[\\/]/).pop();
+        const secs = p.duration || v.durationSec;
+        view = el('div', 'val val-image');
+        // A strip of frames across it, so a clip is seen for what it is.
+        const strip = clipStrip(p.path);
+        if (strip) { const c = el('canvas'); drawRgbaTo2DCanvas(c, strip.data, strip.width, strip.height); view.appendChild(c); }
+        view.appendChild(el('div', 'val-meta', `${name || 'clip'}${secs ? ` · ${Number(secs).toFixed(1)} s` : ''}${v.width ? ` · ${v.width}×${v.height}` : ''}`));
+        break;
+    }
     default: view = el('div', 'val val-text', v.modality || 'value');
     }
     if (opts.small) view.classList.add('small');

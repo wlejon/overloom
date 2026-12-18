@@ -3,8 +3,7 @@
 // whose weights it draws, so what it shows is what the step computes).
 // Drag or click to move the puck; each corner's share is drawn as a glow and a
 // percentage. Shift-drag (or a drag in drawing mode) draws a journey for the puck
-// to travel (live/journey.js). The same widget serves the inspector (small) and
-// the Stage (large).
+// to travel (live/journey.js). It is drawn on the pad's node.
 
 'use strict';
 

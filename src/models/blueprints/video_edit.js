@@ -124,7 +124,7 @@ const TIMELINE_BLUEPRINT = {
     kind: 'deterministic',
     preferLocal: true,
     modality: 'timeline',
-    description: 'Clips, sounds and pictures laid on tracks: what plays when. Edit it on the Stage.',
+    description: 'Clips, sounds and pictures laid on tracks: what plays when. Edit it on its node.',
     inputs: [{ name: 'clips', label: 'Clips', modality: '*', list: true }],
     outputs: [{ name: 'timeline', label: 'Timeline', modality: 'timeline' }],
     params: [

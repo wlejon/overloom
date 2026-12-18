@@ -1,7 +1,7 @@
 // Overloom Blueprints — live pictures: a camera, the screen and an app's window as streams of frames, and
 // a look that works on each frame on the GPU. A frame is an image value whose payload
 // holds `gpu`, an RGBA8 KernelBuffer (one u32 a pixel, r | g << 8 | b << 16 | a << 24),
-// so from the upload a source makes to the Stage's present, it stays on the GPU.
+// so from the upload a source makes to the screen, it stays on the GPU.
 
 'use strict';
 

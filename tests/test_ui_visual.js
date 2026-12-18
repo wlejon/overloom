@@ -112,4 +112,13 @@ assert(waitUntil(() => opened, 10000), 'it opens');
 assert(app.graph.nodes.size === before && app.graph.getNode(grade.id).params.exposure === 0.6, 'as it was saved');
 shot('07_reopened');
 
+// ── A kept picture saved as PNG carries its flow ─────────────────────────────
+const png = path.join(outDir, 'kept.png');
+let saved = null;
+app.saveKept(app.kept[0], png).then((p) => { saved = p || 'none'; }, (e) => { saved = `error ${e.message}`; });
+assert(waitUntil(() => saved, 10000) && fs.existsSync(png), `the kept picture saves (${saved})`);
+app.addPart('image.gpu_grade', { x: 40, y: 700 });
+const back = app.openPicture(png);
+assert(back && back.format === 'overloom' && app.graph.nodes.size === before, 'dropping the PNG opens the flow that made it');
+
 console.log(`ALL test_ui_visual CHECKS PASSED (screenshots in ${outDir})`);

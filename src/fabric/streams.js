@@ -27,7 +27,11 @@
 // running on the machine with its model: { onChunk, onState, onEvent, onEnded handlers,
 // update(), act(action, args), playhead(samples), close() },
 // keep(value, label): keeps a value (a song, the last seconds heard) as a take,
-// wired: the names of its outputs something is wired to }.
+// wired: the names of its outputs something is wired to,
+// again(port, n): a Promise of what is wired into `port` made again, the steps making it
+// run with their seeds moved on by n (n = 0 is the value as it is) }.
+// handle.upstreamChanged(ports), optional: a step upstream of these inputs was edited
+// (their values are being made again).
 // A source (the microphone, what the
 // machine plays, a camera, the screen) takes what arrived since the last tick. Audio
 // is { samples: Float32Array, sampleRate } a tick; a picture is an image value whose
@@ -52,6 +56,8 @@ class StreamRunner {
      *   modelPath(id)            optional: an installed model's folder on this machine
      *   openSession(graph, node) optional: the step's engine on its model's machine
      *   keep(value, label, node) optional: keep a value as a take
+     *   valueAgain(graph, node, port, n) optional: what is wired into node's port, made again
+     *                            with the seeds of the steps making it moved on by n
      * }
      */
     constructor(host) {
@@ -105,7 +111,11 @@ class StreamRunner {
                 };
                 const keep = (value, label) => (this.host.keep ? this.host.keep(value, label, node) : null);
                 const wired = new Set(graph.outgoingEdges(id).map((e) => e.fromPort));
-                this.handles.set(id, await bp.open({ node, params: node.params || {}, gpu, modelPath, render, inputs, session, keep, wired }));
+                const again = (port, n) => {
+                    if (!this.host.valueAgain) return Promise.reject(new Error('This studio cannot make a value again.'));
+                    return this.host.valueAgain(this.graph, this.graph.getNode(id), port, n);
+                };
+                this.handles.set(id, await bp.open({ node, params: node.params || {}, gpu, modelPath, render, inputs, session, keep, wired, again }));
             } catch (err) {
                 await this.stop();
                 this.host.onError(err, id);
@@ -124,14 +134,46 @@ class StreamRunner {
         if (!graph) return;
         const streamIds = new Set(this.order);
         const next = new Map();
+        const reg = this.host.registry;
         for (const id of this.order) {
             const node = graph.getNode(id);
+            const bp = reg.get(node.blueprint);
             for (const e of graph.incomingEdges(id)) {
                 if (streamIds.has(e.fromNode)) continue;
+                // An input the step makes itself (again()) is not made for it here.
+                const port = bp && (bp.inputs || []).find((p) => p.name === e.toPort);
+                if (port && port.makesItself) continue;
                 next.set(`${id}.${e.toPort}`, await this.host.valueOf(graph, node, e.toPort));
             }
         }
         this.cached = next;
+    }
+
+    /**
+     * Step `nodeId` (not a stream step) was edited: each stream step it feeds, directly or
+     * through others, hears of it at once (upstreamChanged(ports): the inputs it reaches),
+     * before what it feeds is made again.
+     */
+    edited(nodeId) {
+        const graph = this.graph;
+        if (!graph || !this.running) return;
+        const reach = new Map(); // stream id -> Set of its ports the edit reaches
+        const seen = new Set();
+        const walk = (id) => {
+            if (seen.has(id)) return;
+            seen.add(id);
+            for (const e of graph.outgoingEdges(id)) {
+                if (this.handles.has(e.toNode)) {
+                    if (!reach.has(e.toNode)) reach.set(e.toNode, new Set());
+                    reach.get(e.toNode).add(e.toPort);
+                } else walk(e.toNode);
+            }
+        };
+        walk(nodeId);
+        for (const [id, ports] of reach) {
+            const h = this.handles.get(id);
+            if (h && typeof h.upstreamChanged === 'function') h.upstreamChanged([...ports]);
+        }
     }
 
     /**

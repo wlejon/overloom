@@ -20,7 +20,17 @@ function buildSurface(node, p, host, app) {
             const name = app.wiredInto(node, port);
             return name ? name.split(' · ')[0] : null;
         });
-        new PadWidget(host, { value: val, corners, onChange: edit });
+        const pad = new PadWidget(host, { value: val, corners, onChange: edit });
+        // Each corner named by what is in it (a style's words, a voice's name) once known.
+        (p.corners || ['a', 'b', 'c', 'd']).forEach((port, i) => {
+            if (!corners[i] || !app.nodeOutput) return;
+            app.nodeOutput(node, port).then((v) => {
+                const words = v && v.payload && v.payload.label;
+                if (!words) return;
+                pad.opts.corners[i] = String(words).split(',')[0].trim().slice(0, 28);
+                pad.draw();
+            }, () => {});
+        });
     } else if (p.type === 'table') {
         const t = new TableWidget(host, { columns: p.columns, rows: val, onChange: edit });
         if (t.el && !t.el.parentNode) host.appendChild(t.el);
@@ -50,6 +60,9 @@ function buildSurface(node, p, host, app) {
         host.follow = (handle) => {
             const s = handle && typeof handle.status === 'function' ? handle.status() : null;
             const lines = (s && s.lines) || [];
+            const sig = JSON.stringify(s);
+            if (sig === host.__sig) return;
+            host.__sig = sig;
             host.innerHTML = '';
             for (const l of lines) {
                 const row = document.createElement('div');

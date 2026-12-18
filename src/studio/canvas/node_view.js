@@ -101,9 +101,16 @@ function inputRow(node, port, param, ctx) {
     if ((port && port.doc) || (param && param.doc)) label.title = (port && port.doc) || param.doc;
     row.appendChild(label);
     const from = port ? ctx.wiredInto(node, port.name) : null;
+    // A setting another input stands in for, while that one is wired (style words, a blend).
+    const bp = ctx.blueprint(node.blueprint);
+    const by = param && param.replacedBy && ctx.wiredInto(node, param.replacedBy)
+        ? ((bp && (bp.inputs || []).find((p) => p.name === param.replacedBy)) || {}).label || param.replacedBy : null;
     if (from) {
         row.appendChild(el('span', 'cin-from', `← ${from}`));
         row.classList.add('wired');
+    } else if (by) {
+        row.appendChild(el('span', 'cin-from', `from ${by}`));
+        row.classList.add('replaced');
     } else if (param) {
         row.appendChild(editor(node, param, ctx));
         if (param.type === 'textarea') row.classList.add('tall');
@@ -120,6 +127,8 @@ function nodeView(node, ctx) {
     if (st && st.state) root.classList.add(st.state);
     if (bp.model) root.classList.add('is-model');
     if (bp.kind === 'stream') root.classList.add('is-stream');
+    // A timeline needs the room to be edited on its node.
+    if ((bp.params || []).some((p) => p.type === 'timeline')) root.classList.add('wide');
 
     const head = el('div', 'cnode-head');
     if (bp.model) {
@@ -194,9 +203,12 @@ function nodeView(node, ctx) {
         row.append(label, dot('out', port.modality));
         outs.appendChild(row);
         // Words typed on a part with no inputs are already on it, in its box.
-        const echo = v && v.modality === 'text' && !(bp.inputs || []).length;
+        const typed = v && (v.modality === 'text' || (v.modality === 'list' && v.payload && v.payload.of === 'text'));
+        const echo = typed && !(bp.inputs || []).length;
         if (v && !echo) {
-            const view = valueView(v);
+            // A step that ran once per item of a list (and has a seed) retakes each item alone.
+            const perItem = v.modality === 'list' && ctx.ranPerItem && ctx.ranPerItem(node) && (bp.params || []).some((p) => p.key === 'seed');
+            const view = valueView(v, perItem ? { retake: (key) => ctx.retake(node, key), takeOf: (key) => ctx.takeOf(node, key) } : {});
             view.classList.add('cout-value');
             view.dataset.port = port.name;
             if (!v.payload || !v.payload.live) {

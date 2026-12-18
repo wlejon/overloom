@@ -327,7 +327,7 @@ function classify(files, modelIndex, config) {
             family: isQwen ? 'tts' : 'tts-other',
             supported: isQwen,
             label: isQwen ? `Voice model (Qwen3-TTS, ${config.tts_model_type})` : 'Voice model',
-            note: isQwen ? '' : 'Overloom\'s voice workspace runs Qwen3-TTS models.',
+            note: isQwen ? '' : 'Overloom reads voice models of the Qwen3-TTS architecture.',
         };
     }
     if (has(/(^|\/)diffusion_models\/triposplat/i)) {

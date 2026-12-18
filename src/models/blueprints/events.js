@@ -1,7 +1,7 @@
 // Overloom Blueprints — events: things that happen while a flow streams, and steps that
 // act when they do. An event value's payload is { count }, the times it has happened so
 // far, so a step that reads it once a tick misses none (fabric/streams.js).
-//   event.button   a button (on the Stage, or a key): each press
+//   event.button   a button (on its node, or a key): each press
 //   event.every    every so many seconds
 
 'use strict';
@@ -32,7 +32,7 @@ const BUTTON_BLUEPRINT = {
     category: 'Events',
     kind: 'stream',
     modality: 'event',
-    description: 'A button to press while the flow streams; put it on the Stage, or give it a key. Each press is an event.',
+    description: 'A button to press while the flow streams, on its node or by its key. Each press is an event.',
     inputs: [],
     outputs: [{ name: 'event', label: 'Pressed', modality: 'event', stream: true }],
     params: [

@@ -57,7 +57,7 @@ function paramOf(p) {
     const type = p.type === 'number' ? 'range' : p.type === 'choice' ? 'select' : p.type === 'toggle' ? 'toggle' :
         p.long ? 'textarea' : 'text';
     const out = { key: p.name, label: p.label || p.name, type, default: p.default };
-    for (const k of ['min', 'max', 'step', 'options', 'doc', 'after']) if (p[k] !== undefined) out[k] = p[k];
+    for (const k of ['min', 'max', 'step', 'options', 'doc', 'after', 'more', 'group', 'replacedBy']) if (p[k] !== undefined) out[k] = p[k];
     return out;
 }
 
@@ -92,10 +92,23 @@ function stepBlueprint(entry, adapter, step) {
         params: inputs.filter((p) => INLINE.has(p.type)).map(paramOf),
         // ctx.modelId names what it loads in the weight cache, so a router can send the next
         // run of this model where it is already loaded.
-        run: step.run ? (ctx) => step.run(Object.assign(ctx, { modelId: entry.id }), readAll(ctx, inputs), entry) : undefined,
+        run: step.run ? (ctx) => inTurn(entry.path || entry.id, () => step.run(Object.assign(ctx, { modelId: entry.id }), readAll(ctx, inputs), entry)) : undefined,
         open: step.open ? (ctx) => step.open(ctx, (name) => valueOf(ctx, inputs.find((p) => p.name === name)), entry) : undefined,
         start: step.start,
     };
+}
+
+// Runs of one model on this machine take turns: a model holds one set of weights and its
+// state on the GPU, and two flows (a queue making the next song while an edit remakes
+// another) would otherwise ask it for two things at once.
+const turns = new Map();
+function inTurn(key, fn) {
+    const prev = turns.get(key) || Promise.resolve();
+    const run = prev.then(() => fn(), () => fn());
+    const tail = run.catch(() => {});
+    turns.set(key, tail);
+    tail.then(() => { if (turns.get(key) === tail) turns.delete(key); });
+    return run;
 }
 
 function readAll(ctx, inputs) {
@@ -108,12 +121,16 @@ function readAll(ctx, inputs) {
 function addModelBlueprints(registry, models, store) {
     for (const bp of registry.list()) if (bp.id.startsWith('model:')) registry.map.delete(bp.id);
     // One folder is one model, however many catalog entries reach it (a known id, a linked path).
-    const seen = new Set();
+    // Of those, the one with a name of its own is kept, not one whose id is its path.
+    const byPlace = new Map();
+    const isPath = (id) => /[\\/]/.test(String(id || ''));
     for (const entry of models || []) {
         if (!entry || entry.installed === false) continue;
         const where = String(entry.path || entry.id).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-        if (seen.has(where)) continue;
-        seen.add(where);
+        const had = byPlace.get(where);
+        if (!had || (isPath(had.id) && !isPath(entry.id))) byPlace.set(where, entry);
+    }
+    for (const entry of byPlace.values()) {
         const a = archOf(entry);
         if (!a) continue;
         for (const step of modelSteps(entry, store)) registry.register(stepBlueprint(entry, a, step));

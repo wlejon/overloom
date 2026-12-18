@@ -55,7 +55,9 @@ A model of one of these architectures needs no Overloom code: put its folder whe
 
 ### Adding a model
 
-**Add a model…** in **Servers & Models** takes a Hugging Face repo (`owner/name`, `owner/name@revision`, or its link) or a model folder, `.gguf` or `.safetensors` on disk. **Check** says what the model is and how much it downloads; **Add** downloads a repo into that machine's model folder (only what bro loads, checked against the Hub's sha256, resumed if cut off) or links a folder where it is. Gated repos need `HF_TOKEN` or a saved `hf auth login` on the machine that downloads.
+**Add a model…** in **Servers & Models** takes a Hugging Face repo (`owner/name`, `owner/name@revision`, or its link) or a model folder, `.gguf` or `.safetensors` on disk. **Check** says what the model is and how much it downloads; **Add** downloads a repo into that machine's model folder (only what bro loads, checked against the Hub's sha256, resumed if cut off) or links a folder where it is. Its steps are in **+ Add** at once, under the model's folder name (searching the name finds them); **Forget** takes them away again. Gated repos need `HF_TOKEN` or a saved `hf auth login` on the machine that downloads.
+
+![Qwen3 0.6B, a language model added from a folder, answering on the canvas through its own reply step](docs/screenshots/added_model.png)
 
 Overloom finds models in `OVERLOOM_MODELS_DIR`, `bro`'s model directories and its own `models` folder.
 

@@ -145,15 +145,17 @@ function storeFolders(root) {
 
     store.link(elsewhere);
     cat = store.listCatalog().filter((m) => m.installed);
-    const linked = cat.find((m) => m.id === elsewhere);
-    assert(linked && linked.linked && linked.modality === 'image' && linked.family === 'sana' && linked.name === 'my-sana', `linked folder listed: ${JSON.stringify(linked)}`);
-    assert(store.find(elsewhere) === elsewhere, 'find a linked folder by its path');
+    // A linked folder goes by its name, like a scanned one (a flow naming it opens elsewhere).
+    const linked = cat.find((m) => m.id === 'my-sana');
+    assert(linked && linked.linked && linked.path === elsewhere && linked.modality === 'image' && linked.family === 'sana' && linked.name === 'my-sana', `linked folder listed: ${JSON.stringify(linked)}`);
+    assert(store.idOfPath(elsewhere) === 'my-sana', 'its id from its path');
+    assert(store.find('my-sana') === elsewhere && store.find(elsewhere) === elsewhere, 'find a linked folder by its name or its path');
 
     const again = new ModelStore({ installDir });
     again.getSearchDirs = () => [installDir];
-    assert(again.scanInstalled().some((m) => m.id === elsewhere), 'links persist');
+    assert(again.scanInstalled().some((m) => m.id === 'my-sana' && m.path === elsewhere), 'links persist');
     again.unlink(elsewhere);
-    assert(!again.listCatalog().some((m) => m.id === elsewhere && m.installed), 'unlink forgets it');
+    assert(!again.listCatalog().some((m) => m.path === elsewhere && m.installed), 'unlink forgets it');
     assert(fs.existsSync(path.join(elsewhere, 'model_index.json')), 'unlink keeps the files');
     console.log('[ok] owner/repo installs and linked folders');
 }

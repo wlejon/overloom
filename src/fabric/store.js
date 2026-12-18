@@ -205,6 +205,13 @@ class ModelStore {
         return this._loadLinks().includes(path.resolve(p));
     }
 
+    /** The catalog id of the model at `p` (a linked folder goes by its name), or ''. */
+    idOfPath(p) {
+        const abs = path.resolve(p);
+        for (const [id, m] of this.installed) if (m.path && path.resolve(m.path) === abs) return id;
+        return '';
+    }
+
     /** Remember a model folder (or file) elsewhere on this machine. */
     link(p) {
         const abs = path.resolve(p);
@@ -322,12 +329,18 @@ class ModelStore {
             }
         }
 
-        // Linked folders and files, by their path.
+        // Linked folders and files. A folder goes by its name like a scanned one, so a flow
+        // naming its steps opens on another machine that has it; by its path only when two
+        // folders share a name.
         for (const p of this._loadLinks()) {
             if (found.has(p) || !fs.existsSync(p)) continue;
             if (fs.statSync(p).isDirectory()) {
-                addDir(p, p, true);
-                if (found.has(p)) found.get(p).name = path.basename(p);
+                const base = path.basename(p);
+                const taken = found.has(base) && found.get(base).path !== p;
+                if (found.has(base) && !taken) continue;
+                const id = taken ? p : base;
+                addDir(id, p, true);
+                if (found.has(id)) found.get(id).name = base;
                 continue;
             }
             const c = classifyLocal(p) || {};

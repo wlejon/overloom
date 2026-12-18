@@ -429,8 +429,20 @@ class FabricHub {
     }
 
     _ingestCatalog(nodeId, catalog, blueprints = null) {
-        // A machine's models come with their steps (models/arch).
-        if (Array.isArray(blueprints)) for (const bp of blueprints) this.blueprints.set(bp.id, bp);
+        // A machine's models come with their steps (models/arch): all of them, so a step the
+        // machine no longer gives (its model forgotten or deleted) goes, unless another
+        // machine still has it.
+        if (Array.isArray(blueprints)) {
+            if (!this._stepsByNode) this._stepsByNode = new Map();
+            const now = new Set(blueprints.map((bp) => bp.id));
+            for (const id of this._stepsByNode.get(nodeId) || []) {
+                if (now.has(id)) continue;
+                const elsewhere = [...this._stepsByNode].some(([n, ids]) => n !== nodeId && ids.has(id));
+                if (!elsewhere) this.blueprints.delete(id);
+            }
+            this._stepsByNode.set(nodeId, now);
+            for (const bp of blueprints) this.blueprints.set(bp.id, bp);
+        }
         const list = Array.isArray(catalog) ? catalog : [];
         this.catalogs.set(nodeId, list);
         this.router.setInstalledModels(nodeId, list.filter((m) => m && m.installed).map((m) => m.id));

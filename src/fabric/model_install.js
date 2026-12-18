@@ -42,7 +42,7 @@ async function inspectSource(store, text, opts = {}) {
         const c = classifyLocal(src.path);
         return Object.assign({
             source: 'path',
-            id: src.path,
+            id: store.idOfPath(src.path) || src.path,
             name: path.basename(src.path),
             path: src.path,
             installed: store.isLinked(src.path),
@@ -88,7 +88,7 @@ async function addFromSource(store, text, opts = {}) {
     const info = await inspectSource(store, text, opts);
     if (info.source === 'path') {
         store.link(info.path);
-        return { id: info.id, path: info.path, cached: false };
+        return { id: store.idOfPath(info.path) || info.id, path: info.path, cached: false };
     }
     const existing = store.find(info.id);
     if (existing) return { id: info.id, path: existing, cached: true };

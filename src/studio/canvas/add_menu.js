@@ -48,7 +48,7 @@ class AddMenu {
 
     _fill() {
         const q = this.search.value.trim().toLowerCase();
-        const match = (bp) => !q || `${bp.title} ${bp.description || ''} ${bp.category || ''}`.toLowerCase().includes(q);
+        const match = (bp) => !q || `${bp.title} ${bp.description || ''} ${bp.category || ''} ${bp.model ? bp.model.name : ''}`.toLowerCase().includes(q);
         this.list.innerHTML = '';
         const models = new Map(); // model name -> [bp]
         const parts = new Map();  // category -> [bp]
